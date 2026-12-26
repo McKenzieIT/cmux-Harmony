@@ -1,0 +1,114 @@
+# 架构
+
+## 组成
+
+```
+HarmonyOS 手机                          Mac
+┌────────────────────┐  局域网 WebSocket  ┌──────────────────────┐  Unix socket   ┌──────────────┐
+│  cmux Harmony App  │ ─────────────────► │ cmux-harmony-gateway │ ─────────────► │     cmux     │
+│  ArkTS / ArkUI     │ ◄───────────────── │ Go，单文件           │ ◄───────────── │ 本地控制接口  │
+│ entry/src/main/ets │   ws:// + 令牌     │ gateway/             │  JSON 行协议   │ ~/.local/state/cmux/cmux.sock
+└────────────────────┘                    └──────────────────────┘                 └──────────────┘
+```
+
+| 部分 | 位置 | 职责 |
+| --- | --- | --- |
+| 鸿蒙 App | 仓库根目录（`entry/`） | 界面、配对、轮询与渲染 |
+| 网关 | `gateway/` | 把 cmux 的本地接口转发到局域网 |
+| 文档 | `docs/` | 架构、cmux 接口说明 |
+
+仓库根目录就是 DevEco 工程；`gateway/` 是独立的 Go module，DevEco 会忽略它。
+
+## 为什么要有网关
+
+cmux 对外只有两种接口：
+
+1. **官方移动通道**（iOS 版使用）：QUIC（Iroh），要求手机和 Mac 登录同一个 cmux 账号，配对凭证由 cmux 云端签发，默认经过 cmux 的中继服务器。鸿蒙上没有 Iroh 实现，而且离不开 cmux 云服务。
+2. **本地控制接口**：Mac 本机的 Unix socket，`cmux` 命令行就是它的客户端。移动端用到的方法在这里同样可用，但它只接受本机进程。
+
+所以手机必须经由 Mac 上的一个程序。网关只做转发，不修改 cmux，也不依赖 cmux 的云端。现有第三方客户端（cmux-pocket、Telecmux）走的是同一条路。
+
+网关与 cmux 之间保持两条连接：一条发请求（多台手机的请求按 id 复用），一条订阅 `events.stream`（它会独占连接）。两条都会在断开后自动重连，事件流从上次看到的 `seq` 续订。每次连上网关会调用 `mobile.host.status`，据此判断 cmux 的 socket 模式——如果是默认的 "cmux processes only"，cmux 会拒绝连接，网关会把原因和修改方法写进日志和发给手机的通知帧。
+
+## 手机与网关之间的协议
+
+文本帧，一帧一个 JSON 对象，详见 [gateway/README.md](../gateway/README.md)。
+
+- 请求原样转发给 cmux，响应把 id 换回手机自己的 id。
+- 网关自己的帧带 `type: "gateway"`：连接后的第一帧是 `hello`（含版本和 cmux 状态），之后 cmux 状态变化时发 `upstream_state`。
+- `events.stream` 的每一行原样转发（`type: "event"` / `"ack"` / 心跳）。
+- cmux 断开期间到达的请求立即返回 `gateway_upstream_down`，不会挂起。
+
+鉴权：`Authorization: Bearer <256 位随机令牌>`。第一版局域网内是明文 `ws://`，详见 README 的安全说明。
+
+## App 的分层
+
+```
+entry/src/main/ets
+├── common/     日志、JSON 读取助手、资源字符串、运行时入口
+├── model/      cmux 数据的类型与解码器（CmuxProtocol.ets）
+├── core/
+│   ├── cmux/        CmuxConnection（WebSocket、请求复用、重连）、CmuxApi（方法封装）
+│   ├── pairing/     配对链接解析、令牌与地址存储
+│   ├── terminal/    CharWidth（字符占几格）、Cluster（字符分组定位）、GridModel（网格状态）
+│   └── Poller.ets   自适应间隔的轮询器
+├── store/      AppStore：唯一的状态中心（@ObservedV2）
+├── component/  工作区行、审批卡片
+└── view/       配对页、工作区列表、终端页、审批页
+```
+
+- **界面**：ArkUI，状态管理 V2（`@ObservedV2` / `@Trace` / `@ComponentV2` / `@Local` / `@Param` / `@Event`），`Navigation` + `NavPathStack` 路由。
+- **配对**：扫码（Scan Kit 系统扫码界面）得到 `cmux-harmony://pair?...` 链接，或手动输入。地址存 Preferences，令牌存 Asset Store（系统加密）。同一个链接也可以直接打开 App（`module.json5` 里注册了 `cmux-harmony` scheme）。
+- **纯逻辑与系统库分离**：`Json`、`CmuxProtocol`、`CharWidth`、`Cluster`、`GridModel`、`PairingLink`、`Poller` 不 import 任何 `@kit.*`，所以能用 hypium 本地单元测试覆盖（`entry/src/test`）。
+
+## 刷新策略
+
+cmux 的本地接口不推送终端内容，也不推送新的待审批项，所以 App 采用"轮询 + 事件触发"：
+
+| 数据 | 方式 | 间隔 |
+| --- | --- | --- |
+| 终端画面 | `mobile.terminal.replay` 轮询当前打开的终端 | 有变化 0.35 s，连续无变化逐步放慢到 2.5 s；发送输入后立即刷新 |
+| 审批列表 | `feed.list {pending_only:true}` | 1.5 s；收到 `feed` / `agent` / `notification` 类事件立即刷新 |
+| 工作区列表 | `mobile.workspace.list` | 10 s；收到任何非 `mobile` 类事件立即刷新 |
+
+`render_revision` 不变即画面没变。每次拉取在 Mac 主线程上是同步的网格捕获，所以 App 只拉当前可见的终端，不并发拉多个。
+
+## 终端渲染
+
+cmux 返回的是**已渲染的字符网格**（`row_spans`：放在行列位置上的带样式文本），不是原始字节流。因此 App 不需要终端模拟器：
+
+1. `layoutSpan` 把每段文本切成字符簇（组合字符、变体选择符、零宽连接符归入前一个字符）。
+2. `charWidth` 给出每个字符占 1 格还是 2 格（中日韩、emoji 为 2）。
+3. 每个字符簇画在自己的起始列上，用 `maxWidth` 限制在它占的格子内，所以对齐不依赖字体是否等宽。
+
+终端默认"适应宽度"（整行可见，Mac 终端很宽时字会很小），可以双指缩放或 A−/A+ 切到固定字号后平移查看。
+
+## 生命周期
+
+- 进入后台：断开 WebSocket、停止轮询（省电；后台通知未实现）。
+- 回到前台：有配对就重连，连上后全量刷新。
+- WebSocket 断开：指数退避重连（1 s 起，最长 15 s），只在"应该连接"时进行。
+
+## 安全模型
+
+| 环节 | 现状 | 说明 |
+| --- | --- | --- |
+| 手机 ↔ 网关 | 明文 `ws://` + 令牌 | 同一局域网上的其他人**能看到**终端内容和令牌。只适合可信的家庭网络 |
+| 网关 ↔ cmux | 本机 Unix socket | 由 cmux 的 socket 模式控制 |
+| 令牌存储 | Asset Store | 系统加密，首次解锁后可读 |
+
+计划中的加固：网关自签证书 + 扫码时固定指纹的 `wss://`（需要先在真机上验证鸿蒙 WebSocket 客户端对自签证书的支持）。
+
+## 路线图
+
+| 阶段 | 内容 | 状态 |
+| --- | --- | --- |
+| 0 | 工程骨架、网关、扫码配对、显示 Mac 信息 | 代码完成，待真机验证 |
+| 1 | 工作区列表、终端网格渲染 | 代码完成，待真机验证 |
+| 2 | 审批（权限、提问、退出计划）、终端输入与回复 | 代码完成，待真机验证 |
+| 3 | 工作区切换、新建、关闭、重命名、置顶 | 计划 |
+| 4 | 待办清单、通知列表 | 计划 |
+| — | `wss://` 加固、mDNS 自动发现网关、后台通知（受鸿蒙限制） | 计划 |
+| — | cmux 2.0（cmux-next）适配层 | 计划，2.0 使用不同的接口 |
+
+本地接口不提供、暂不支持：对话历史、变更摘要 / diff、附件上传、终端关闭 / 重命名。
