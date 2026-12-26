@@ -1,0 +1,115 @@
+import { CmuxConnection, RpcResult } from './CmuxConnection';
+
+interface ReplayParams {
+  surface_id: string;
+  anchor: string;
+}
+
+interface SurfaceTextParams {
+  surface_id: string;
+  text: string;
+}
+
+interface PasteParams {
+  surface_id: string;
+  text: string;
+  submit_key: string;
+}
+
+interface FeedListParams {
+  pending_only: boolean;
+}
+
+interface RequestModeParams {
+  request_id: string;
+  mode: string;
+}
+
+interface QuestionReplyParams {
+  request_id: string;
+  selections: string[];
+}
+
+interface ExitPlanReplyParams {
+  request_id: string;
+  mode: string;
+  feedback: string;
+}
+
+interface WorkspaceIdParams {
+  workspace_id: string;
+}
+
+/**
+ * Typed wrappers for the cmux control-socket methods this app uses. Everything
+ * goes through the gateway, which relays to the Mac untouched.
+ */
+export class CmuxApi {
+  private conn: CmuxConnection;
+
+  constructor(conn: CmuxConnection) {
+    this.conn = conn;
+  }
+
+  hostStatus(): Promise<RpcResult> {
+    return this.conn.request('mobile.host.status', null);
+  }
+
+  /** Lists workspaces; the result also carries the host status. */
+  workspaceList(): Promise<RpcResult> {
+    return this.conn.request('mobile.workspace.list', null);
+  }
+
+  /**
+   * Fetches the terminal's rendered grid. With screenAnchor the live screen is
+   * returned regardless of where the Mac has scrolled (needs capability
+   * terminal.render_grid.screen_anchor.v1).
+   */
+  replay(surfaceId: string, screenAnchor: boolean): Promise<RpcResult> {
+    const params: ReplayParams = { surface_id: surfaceId, anchor: screenAnchor ? 'screen' : 'viewport' };
+    return this.conn.request('mobile.terminal.replay', params);
+  }
+
+  /** Writes text to the terminal exactly as if typed. */
+  input(surfaceId: string, text: string): Promise<RpcResult> {
+    const params: SurfaceTextParams = { surface_id: surfaceId, text: text };
+    return this.conn.request('mobile.terminal.input', params);
+  }
+
+  /**
+   * Pastes text as a bracketed paste; cmux picks the agent-appropriate submit
+   * key itself when submit is set.
+   */
+  paste(surfaceId: string, text: string, submit: boolean): Promise<RpcResult> {
+    const params: PasteParams = { surface_id: surfaceId, text: text, submit_key: submit ? 'return' : 'none' };
+    return this.conn.request('mobile.terminal.paste', params);
+  }
+
+  /** Pending permission requests, questions and plan-mode prompts. */
+  feedList(): Promise<RpcResult> {
+    const params: FeedListParams = { pending_only: true };
+    return this.conn.request('feed.list', params);
+  }
+
+  /** mode: once | always | all | bypass | deny */
+  permissionReply(requestId: string, mode: string): Promise<RpcResult> {
+    const params: RequestModeParams = { request_id: requestId, mode: mode };
+    return this.conn.request('feed.permission.reply', params);
+  }
+
+  questionReply(requestId: string, selections: string[]): Promise<RpcResult> {
+    const params: QuestionReplyParams = { request_id: requestId, selections: selections };
+    return this.conn.request('feed.question.reply', params);
+  }
+
+  /** mode: ultraplan | bypassPermissions | autoAccept | manual | deny */
+  exitPlanReply(requestId: string, mode: string, feedback: string): Promise<RpcResult> {
+    const params: ExitPlanReplyParams = { request_id: requestId, mode: mode, feedback: feedback };
+    return this.conn.request('feed.exit_plan.reply', params);
+  }
+
+  selectWorkspace(workspaceId: string): Promise<RpcResult> {
+    const params: WorkspaceIdParams = { workspace_id: workspaceId };
+    return this.conn.request('workspace.select', params);
+  }
+}

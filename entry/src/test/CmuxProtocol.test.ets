@@ -1,0 +1,137 @@
+import { describe, expect, it } from '@ohos/hypium';
+import {
+  CmuxEvent,
+  decodeEvent,
+  decodeFeedList,
+  decodeReplay,
+  decodeWorkspaceList,
+  FEED_KIND_PERMISSION,
+  FEED_KIND_QUESTION
+} from '../main/ets/model/CmuxProtocol';
+import { asRecord, JsonRecord } from '../main/ets/common/Json';
+
+function parse(json: string): Object {
+  return JSON.parse(json) as Object;
+}
+
+function rec(json: string): JsonRecord {
+  const r = asRecord(parse(json));
+  if (r === null) {
+    throw new Error('test payload is not a JSON object');
+  }
+  return r;
+}
+
+const REPLAY: string = `{
+  "surface_id": "s1",
+  "columns": 3, "rows": 2,
+  "render_grid": {
+    "format": "cmux.render-grid.v1", "surface_id": "s1", "state_seq": 12, "applied_input_sequence": 3,
+    "render_epoch": "epoch-1", "render_revision": 57, "columns": 3, "rows": 2,
+    "cursor": { "row": 1, "column": 2, "visible": true, "style": "block", "blinking": false },
+    "full": true, "cleared_rows": [],
+    "styles": [{ "id": 0 }, { "id": 3, "foreground": "#ff0000", "bold": true }],
+    "row_spans": [
+      { "row": 0, "column": 0, "style_id": 3, "text": "$ ls" },
+      { "row": 1, "column": 0, "style_id": 0, "text": "中文" }
+    ],
+    "active_screen": "primary", "terminal_foreground": "#cccccc", "terminal_background": "#111111",
+    "scrollback_rows": 0, "scrollback_spans": [], "anchor": "screen", "scrolled_rows": 0, "history_rows": 0
+  }
+}`;
+
+export default function protocolTest() {
+  describe('CmuxProtocol', () => {
+    it('decodesAReplayResult', 0, () => {
+      const grid = decodeReplay(parse(REPLAY));
+      expect(grid === null).assertFalse();
+      if (grid === null) {
+        return;
+      }
+      expect(grid.columns).assertEqual(3);
+      expect(grid.rows).assertEqual(2);
+      expect(grid.full).assertTrue();
+      expect(grid.renderEpoch).assertEqual('epoch-1');
+      expect(grid.renderRevision).assertEqual(57);
+      expect(grid.rowSpans.length).assertEqual(2);
+      expect(grid.rowSpans[0].styleId).assertEqual(3);
+      expect(grid.rowSpans[0].text).assertEqual('$ ls');
+      expect(grid.rowSpans[1].text).assertEqual('中文');
+      expect(grid.styles.length).assertEqual(2);
+      expect(grid.styles[1].bold).assertTrue();
+      expect(grid.styles[1].foreground).assertEqual('#ff0000');
+      expect(grid.background).assertEqual('#111111');
+      expect(grid.cursor !== null && grid.cursor !== undefined).assertTrue();
+      if (grid.cursor !== null) {
+        expect(grid.cursor.row).assertEqual(1);
+        expect(grid.cursor.visible).assertTrue();
+      }
+    });
+
+    it('rejectsAGridWithoutDimensions', 0, () => {
+      expect(decodeReplay(parse('{"render_grid": {"columns": 0, "rows": 0}}'))).assertNull();
+      expect(decodeReplay(parse('{"render_grid": "nope"}'))).assertNull();
+      expect(decodeReplay(null)).assertNull();
+    });
+
+    it('decodesTheWorkspaceList', 0, () => {
+      const result = decodeWorkspaceList(parse(`{
+        "workspaces": [
+          { "id": "w1", "title": "api", "is_selected": true, "is_pinned": true, "has_unread": true, "unread_count": 3,
+            "last_activity_at": 1700000000, "preview": "done", "current_directory": "/tmp",
+            "terminals": [{ "surface_id": "s1", "title": "zsh" }] },
+          { "id": "w2", "title": "docs", "terminals": [] },
+          { "title": "no id" }
+        ],
+        "host_status": { "mac_display_name": "Studio", "terminal_fidelity": "render_grid",
+          "workspace_count": 2, "capabilities": ["terminal.render_grid.v1"] }
+      }`));
+      expect(result.workspaces.length).assertEqual(2);
+      expect(result.workspaces[0].id).assertEqual('w1');
+      expect(result.workspaces[0].isSelected).assertTrue();
+      expect(result.workspaces[0].unreadCount).assertEqual(3);
+      expect(result.workspaces[0].terminals.length).assertEqual(1);
+      expect(result.workspaces[0].terminals[0].surfaceId).assertEqual('s1');
+      expect(result.workspaces[1].terminals.length).assertEqual(0);
+      expect(result.hostStatus !== null).assertTrue();
+      if (result.hostStatus !== null) {
+        expect(result.hostStatus.macDisplayName).assertEqual('Studio');
+        expect(result.hostStatus.capabilities[0]).assertEqual('terminal.render_grid.v1');
+      }
+    });
+
+    it('decodesTheFeedKeepingOnlyActionableItems', 0, () => {
+      const items = decodeFeedList(parse(`{
+        "items": [
+          { "id": "i1", "kind": "permissionRequest", "status": "pending", "request_id": "r1",
+            "tool_name": "Bash", "tool_input": { "command": "rm -rf build" }, "workspace_title": "api" },
+          { "id": "i2", "kind": "question", "status": "pending", "request_id": "r2",
+            "questions": [{ "id": "q1", "multi_select": true, "header": "Style", "prompt": "Which?",
+              "options": [{ "id": "a", "label": "A" }, { "id": "b", "label": "B", "description": "second" }] }] },
+          { "id": "i3", "kind": "toolUse", "status": "telemetry", "request_id": "r3" },
+          { "id": "i4", "kind": "permissionRequest", "status": "pending" }
+        ]
+      }`));
+      expect(items.length).assertEqual(2);
+      expect(items[0].kind).assertEqual(FEED_KIND_PERMISSION);
+      expect(items[0].toolName).assertEqual('Bash');
+      expect(items[0].toolInput.indexOf('rm -rf build') >= 0).assertTrue();
+      expect(items[1].kind).assertEqual(FEED_KIND_QUESTION);
+      expect(items[1].questions.length).assertEqual(1);
+      expect(items[1].questions[0].multiSelect).assertTrue();
+      expect(items[1].questions[0].options.length).assertEqual(2);
+      expect(items[1].questions[0].options[1].description).assertEqual('second');
+    });
+
+    it('decodeEventIgnoresNonEvents', 0, () => {
+      const ev: CmuxEvent | null = decodeEvent(rec('{"type":"event","seq":7,"name":"workspace.renamed","category":"workspace","workspace_id":"w1"}'));
+      expect(ev === null).assertFalse();
+      if (ev !== null) {
+        expect(ev.seq).assertEqual(7);
+        expect(ev.name).assertEqual('workspace.renamed');
+        expect(ev.workspaceId).assertEqual('w1');
+      }
+      expect(decodeEvent(rec('{"type":"heartbeat","seq":8}'))).assertNull();
+    });
+  });
+}

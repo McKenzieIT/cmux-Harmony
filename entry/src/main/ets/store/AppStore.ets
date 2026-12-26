@@ -1,0 +1,373 @@
+import { common } from '@kit.AbilityKit';
+import { Log } from '../common/Logger';
+import { CmuxApi } from '../core/cmux/CmuxApi';
+import { ConnState, CmuxConnection, RpcResult, UpstreamState } from '../core/cmux/CmuxConnection';
+import { PairingInfo } from '../core/pairing/PairingLink';
+import { PairingStore } from '../core/pairing/PairingStore';
+import { PeriodicPoller } from '../core/Poller';
+import {
+  CmuxEvent,
+  decodeFeedList,
+  decodeHostStatus,
+  decodeWorkspaceList,
+  FeedItem,
+  HostStatus,
+  Workspace
+} from '../model/CmuxProtocol';
+
+const WORKSPACE_IDLE_MS: number = 10000;
+const FEED_POLL_MS: number = 1500;
+const TOAST_MS: number = 2500;
+
+/** Capabilities that change how the app talks to cmux. */
+export const CAP_SCREEN_ANCHOR: string = 'terminal.render_grid.screen_anchor.v1';
+
+/**
+ * The single observable state of the app: pairing, connection, the workspace
+ * list and the pending approvals. UI components read it directly (V2 observes
+ * @Trace properties wherever they are used) and call its methods to act.
+ */
+@ObservedV2
+export class AppStore {
+  static readonly instance: AppStore = new AppStore();
+
+  @Trace initialized: boolean = false;
+  @Trace pairing: PairingInfo | null = null;
+  @Trace connState: ConnState = ConnState.Disconnected;
+  @Trace connDetail: string = '';
+  @Trace upstream: UpstreamState = {
+    rpcConnected: false,
+    eventsConnected: false,
+    refused: false,
+    hint: '',
+    hostStatus: null
+  };
+  @Trace host: HostStatus | null = null;
+  @Trace workspaces: Workspace[] = [];
+  @Trace feed: FeedItem[] = [];
+  @Trace lastError: string = '';
+  @Trace toast: string = '';
+  @Trace inForeground: boolean = true;
+  @Trace busy: boolean = false;
+  /** The workspace whose terminal is (or was last) open. */
+  @Trace openedWorkspaceId: string = '';
+  @Trace openedSurfaceId: string = '';
+  @Trace openedTitle: string = '';
+
+  private conn: CmuxConnection = new CmuxConnection();
+  private api: CmuxApi = new CmuxApi(this.conn);
+  private workspacePoller: PeriodicPoller;
+  private feedPoller: PeriodicPoller;
+  private toastTimer: number = -1;
+  private terminalKickers: Array<() => void> = [];
+
+  constructor() {
+    this.conn.onState = (state: ConnState, detail: string): void => {
+      this.onConnState(state, detail);
+    };
+    this.conn.onUpstream = (up: UpstreamState): void => {
+      this.onUpstream(up);
+    };
+    this.conn.onEvent = (ev: CmuxEvent): void => {
+      this.onEvent(ev);
+    };
+    this.workspacePoller = new PeriodicPoller((): Promise<number> => this.pollWorkspaces());
+    this.feedPoller = new PeriodicPoller((): Promise<number> => this.pollFeed());
+  }
+
+  get connection(): CmuxConnection {
+    return this.conn;
+  }
+
+  get apiRef(): CmuxApi {
+    return this.api;
+  }
+
+  /** True when cmux can return the live screen regardless of the Mac's scroll position. */
+  get screenAnchor(): boolean {
+    const host = this.host;
+    return host !== null && host.capabilities.indexOf(CAP_SCREEN_ANCHOR) >= 0;
+  }
+
+  get ready(): boolean {
+    return this.connState === ConnState.Connected && this.upstream.rpcConnected;
+  }
+
+  /** Loads the saved pairing on first launch and connects when there is one. */
+  async init(context: common.Context): Promise<void> {
+    if (this.initialized) {
+      return;
+    }
+    this.initialized = true;
+    const saved = await PairingStore.load(context);
+    this.pairing = saved;
+    if (saved !== null) {
+      await this.connect();
+    }
+  }
+
+  async connect(): Promise<void> {
+    const p = this.pairing;
+    if (p === null) {
+      return;
+    }
+    try {
+      await this.conn.connect(p.host, p.port, p.token);
+    } catch (e) {
+      // The connection keeps retrying on its own; surface the reason for now.
+      Log.info('connect failed: ' + (e as Error).message);
+    }
+  }
+
+  async applyPairing(context: common.Context, info: PairingInfo): Promise<void> {
+    this.conn.disconnect();
+    await PairingStore.save(context, info);
+    this.pairing = info;
+    this.lastError = '';
+    await this.connect();
+  }
+
+  async unpair(context: common.Context): Promise<void> {
+    this.conn.disconnect();
+    await PairingStore.clear(context);
+    this.pairing = null;
+    this.workspaces = [];
+    this.feed = [];
+    this.host = null;
+    this.openedWorkspaceId = '';
+    this.openedSurfaceId = '';
+    this.openedTitle = '';
+  }
+
+  /** Pauses networking in the background and resumes it in the foreground. */
+  setForeground(foreground: boolean): void {
+    this.inForeground = foreground;
+    if (foreground) {
+      if (this.pairing !== null) {
+        this.connect();
+      }
+    } else {
+      this.conn.disconnect();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Refresh
+  // ---------------------------------------------------------------------------
+
+  async refreshAll(): Promise<void> {
+    await this.refreshWorkspaces();
+    await this.refreshFeed();
+  }
+
+  async refreshWorkspaces(): Promise<void> {
+    if (!this.conn.isConnected || this.busy) {
+      return;
+    }
+    const res = await this.api.workspaceList();
+    if (res.ok && res.result !== null) {
+      const list = decodeWorkspaceList(res.result);
+      this.workspaces = list.workspaces;
+      if (list.hostStatus !== null) {
+        this.host = list.hostStatus;
+      }
+      this.lastError = '';
+    } else if (!res.ok && res.error !== null) {
+      // e.g. method_not_found on a cmux that predates the mobile verbs
+      this.lastError = describeError(res);
+    }
+  }
+
+  async refreshFeed(): Promise<void> {
+    if (!this.conn.isConnected) {
+      return;
+    }
+    const res = await this.api.feedList();
+    if (res.ok && res.result !== null) {
+      this.feed = decodeFeedList(res.result);
+    } else if (!res.ok && res.error !== null && res.error.code !== 'method_not_found') {
+      this.lastError = describeError(res);
+    }
+  }
+
+  private async pollWorkspaces(): Promise<number> {
+    await this.refreshWorkspaces();
+    return WORKSPACE_IDLE_MS;
+  }
+
+  private async pollFeed(): Promise<number> {
+    await this.refreshFeed();
+    return FEED_POLL_MS;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Actions
+  // ---------------------------------------------------------------------------
+
+  /** Opens the first terminal of a workspace (the terminal page can switch). */
+  openWorkspace(ws: Workspace): void {
+    this.openedWorkspaceId = ws.id;
+    this.openedTitle = ws.title;
+    this.openedSurfaceId = ws.terminals.length > 0 ? ws.terminals[0].surfaceId : '';
+    if (ws.isSelected === false) {
+      this.api.selectWorkspace(ws.id).then((res: RpcResult) => {
+        if (!res.ok) {
+          Log.debug('workspace.select failed: ' + describeError(res));
+        }
+      });
+    }
+  }
+
+  /** Sends text as a bracketed paste; with submit the agent gets a return key too. */
+  async sendText(surfaceId: string, text: string, submit: boolean): Promise<boolean> {
+    if (text.length === 0 || surfaceId === '') {
+      return false;
+    }
+    this.busy = true;
+    try {
+      const res = await this.api.paste(surfaceId, text, submit);
+      if (!res.ok) {
+        this.showToast(describeError(res));
+      }
+      return res.ok;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** Sends a raw key sequence, e.g. "\u001b" for Esc or "\u0003" for Ctrl-C. */
+  async sendKey(surfaceId: string, key: string): Promise<boolean> {
+    if (surfaceId === '') {
+      return false;
+    }
+    const res = await this.api.input(surfaceId, key);
+    if (!res.ok) {
+      this.showToast(describeError(res));
+    }
+    return res.ok;
+  }
+
+  /** mode: once | always | all | bypass | deny */
+  async replyPermission(item: FeedItem, mode: string): Promise<boolean> {
+    const res = await this.api.permissionReply(item.requestId, mode);
+    if (res.ok) {
+      this.dropFeedItem(item.id);
+    } else {
+      this.showToast(describeError(res));
+    }
+    return res.ok;
+  }
+
+  async replyQuestion(item: FeedItem, selections: string[]): Promise<boolean> {
+    const res = await this.api.questionReply(item.requestId, selections);
+    if (res.ok) {
+      this.dropFeedItem(item.id);
+    } else {
+      this.showToast(describeError(res));
+    }
+    return res.ok;
+  }
+
+  async replyExitPlan(item: FeedItem, mode: string): Promise<boolean> {
+    const res = await this.api.exitPlanReply(item.requestId, mode, '');
+    if (res.ok) {
+      this.dropFeedItem(item.id);
+    } else {
+      this.showToast(describeError(res));
+    }
+    return res.ok;
+  }
+
+  showToast(message: string): void {
+    this.toast = message;
+    if (this.toastSink !== null) {
+      this.toastSink(message);
+    }
+    if (this.toastTimer !== -1) {
+      clearTimeout(this.toastTimer);
+    }
+    this.toastTimer = setTimeout(() => {
+      this.toast = '';
+      this.toastTimer = -1;
+    }, TOAST_MS);
+  }
+
+  /** The root page installs this to show system toasts. */
+  toastSink: ((message: string) => void) | null = null;
+
+  /** Terminal pages register to be told when their surface may have changed. */
+  addTerminalKicker(kick: () => void): void {
+    if (this.terminalKickers.indexOf(kick) < 0) {
+      this.terminalKickers.push(kick);
+    }
+  }
+
+  removeTerminalKicker(kick: () => void): void {
+    const at = this.terminalKickers.indexOf(kick);
+    if (at >= 0) {
+      this.terminalKickers.splice(at, 1);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Connection callbacks
+  // ---------------------------------------------------------------------------
+
+  private onConnState(state: ConnState, detail: string): void {
+    this.connState = state;
+    this.connDetail = detail;
+    if (state === ConnState.Connected) {
+      this.workspacePoller.start(WORKSPACE_IDLE_MS);
+      this.feedPoller.start(FEED_POLL_MS);
+      this.refreshAll();
+    } else if (state === ConnState.Disconnected) {
+      this.workspacePoller.stop();
+      this.feedPoller.stop();
+    }
+  }
+
+  private onUpstream(up: UpstreamState): void {
+    this.upstream = up;
+    const hs = decodeHostStatus(up.hostStatus);
+    if (hs !== null) {
+      this.host = hs;
+    }
+    if (up.rpcConnected) {
+      this.workspacePoller.kick();
+      this.feedPoller.kick();
+    }
+  }
+
+  private onEvent(ev: CmuxEvent): void {
+    // The event stream only signals that something changed; the lists are refetched.
+    if (ev.category !== 'mobile') {
+      this.workspacePoller.kick();
+    }
+    if (ev.category === 'feed' || ev.category === 'agent' || ev.category === 'notification') {
+      this.feedPoller.kick();
+    }
+    if (ev.category === 'workspace' || ev.category === 'surface' || ev.name === 'surface.input_sent') {
+      for (const kick of this.terminalKickers) {
+        kick();
+      }
+    }
+  }
+
+  private dropFeedItem(id: string): void {
+    const next: FeedItem[] = [];
+    for (const item of this.feed) {
+      if (item.id !== id) {
+        next.push(item);
+      }
+    }
+    this.feed = next;
+    this.feedPoller.kick();
+  }
+}
+
+export function describeError(res: RpcResult): string {
+  if (res.error === null) {
+    return 'unknown error';
+  }
+  return res.error.code + ': ' + res.error.message;
+}
