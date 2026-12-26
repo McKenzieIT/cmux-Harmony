@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "cmux Harmony main module"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "cmux Harmony"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "cmux Harmony"
+    }
+  ]
+}

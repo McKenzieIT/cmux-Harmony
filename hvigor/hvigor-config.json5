@@ -1,0 +1,23 @@
+{
+  "modelVersion": "26.0.1",
+  "dependencies": {
+  },
+  "execution": {
+    // "analyze": "normal",                     /* [ "normal" | "advanced" | "ultrafine" | false ]. Default: "normal" */
+    // "daemon": true,                          /* Default: true */
+    // "incremental": true,                     /* Default: true */
+    // "parallel": true,                        /* Default: true */
+    // "typeCheck": false,                      /* Default: false */
+    // "optimizationStrategy": "memory"         /* [ "memory" | "performance" ]. Default: "memory" */
+  },
+  "logging": {
+    // "level": "info"                          /* [ "debug" | "info" | "warn" | "error" ]. Default: "info" */
+  },
+  "debugging": {
+    // "stacktrace": false                      /* Default: false */
+  },
+  "nodeOptions": {
+    // "maxOldSpaceSize": 8192                  /* Default: 8192 */
+    // "exposeGC": true                         /* Default: true */
+  }
+}
