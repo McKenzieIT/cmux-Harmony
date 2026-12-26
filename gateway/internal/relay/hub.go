@@ -200,7 +200,12 @@ func (h *Hub) HandleLine(c *Client, line []byte) {
 		c.Send(cmux.ErrorFrame(req.ID, cmux.CodeUpstreamDown, "gateway is not linked to cmux"))
 		return
 	}
-	call := &cmux.Call{Method: req.Method, Params: req.Params, OrigID: req.ID, Reply: make(chan []byte, 1)}
+	// A JSON null is how clients say "no parameters"; send nothing upstream instead.
+	params := req.Params
+	if string(params) == "null" {
+		params = nil
+	}
+	call := &cmux.Call{Method: req.Method, Params: params, OrigID: req.ID, Reply: make(chan []byte, 1)}
 	if err := h.rpc.Enqueue(call); err != nil {
 		c.Send(cmux.ErrorFrame(req.ID, cmux.CodeShutdown, "%v", err))
 		return

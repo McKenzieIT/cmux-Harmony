@@ -274,3 +274,21 @@ func TestTokenCompare(t *testing.T) {
 		t.Fatal("tokenEqual misbehaves")
 	}
 }
+
+func TestNullParamsAreNotForwarded(t *testing.T) {
+	h := startRelay(t)
+	ws := dialOK(t, h)
+	hello := read(t, ws)
+	if !upstreamReady(hello) {
+		awaitUpstream(t, ws)
+	}
+	send(t, ws, `{"id":"np","method":"mobile.workspace.list","params":null}`)
+	m := readUntil(t, ws, withID("np"))
+	if m["ok"] != true {
+		t.Fatalf("call failed: %v", m)
+	}
+	// The fake echoes the params it received; there must be none.
+	if result, _ := m["result"].(map[string]any); result["params"] != nil {
+		t.Fatalf("null params should not reach cmux: %v", m)
+	}
+}

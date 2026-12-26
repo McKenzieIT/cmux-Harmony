@@ -44,7 +44,7 @@ export struct TerminalView {
   private unchanged: number = 0;
   private pinchScale: number = 1;
   private poller: PeriodicPoller = new PeriodicPoller((): Promise<number> => this.poll());
-  private kick = (): void => {
+  private kick: () => void = (): void => {
     this.poller.kick();
   };
 
