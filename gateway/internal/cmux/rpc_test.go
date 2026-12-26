@@ -99,7 +99,7 @@ func TestRPCRelaysAndRewritesID(t *testing.T) {
 func TestRPCPassesCmuxErrorsThrough(t *testing.T) {
 	fake := cmuxtest.New()
 	defer fake.Close()
-	fake.On("feed.permission.reply", func(reply func(bool, any, string, string)) {
+	fake.On("feed.permission.reply", func(_ cmuxtest.Request, reply cmuxtest.ReplyFunc) {
 		reply(false, nil, "invalid_params", "requires mode ∈ once|always|all|bypass|deny")
 	})
 	r := startRPC(t, fake.Endpoint(), "")
@@ -117,7 +117,7 @@ func TestRPCFailsPendingWhenCmuxDrops(t *testing.T) {
 	fake := cmuxtest.New()
 	defer fake.Close()
 	release := make(chan struct{})
-	fake.On("slow", func(func(bool, any, string, string)) { <-release })
+	fake.On("slow", func(_ cmuxtest.Request, _ cmuxtest.ReplyFunc) { <-release })
 	r := startRPC(t, fake.Endpoint(), "")
 	waitConnected(t, r)
 
@@ -211,5 +211,40 @@ func TestReadLineStripsCRLF(t *testing.T) {
 	line, err := readLine(br)
 	if err != nil || string(line) != `{"a":1}` {
 		t.Fatalf("readLine = %q, %v", line, err)
+	}
+}
+
+// TestRPCOutlivesTheHandshakeDeadline guards against the handshake's fixed
+// deadlines leaking into the live connection: calls must still succeed well
+// after handshakeWait, without a reconnect.
+func TestRPCOutlivesTheHandshakeDeadline(t *testing.T) {
+	fake := cmuxtest.New()
+	defer fake.Close()
+	dropped := make(chan struct{}, 8)
+	r := NewRPC(testLogger(t), &Resolver{Explicit: fake.Endpoint()}, "", func(s State) {
+		if !s.Connected {
+			dropped <- struct{}{}
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		r.Shutdown()
+		<-r.Done()
+	})
+	go r.Run(ctx)
+	waitConnected(t, r)
+
+	time.Sleep(handshakeWait + 1500*time.Millisecond)
+	select {
+	case <-dropped:
+		t.Fatal("the connection dropped after the handshake deadline")
+	default:
+	}
+	if line := call(t, r, "mobile.host.status", `1`); !strings.Contains(line, `"ok":true`) {
+		t.Fatalf("call after the handshake deadline failed: %s", line)
+	}
+	if !r.Snapshot().Connected {
+		t.Fatal("RPC should still be connected")
 	}
 }

@@ -332,6 +332,9 @@ func (r *RPC) setState(st State) {
 // serve owns conn: it writes enqueued requests until the read loop reports that
 // the connection broke (or the gateway stops), then fails every pending call.
 func (r *RPC) serve(ctx context.Context, conn net.Conn, br *bufio.Reader) error {
+	// The handshake worked under fixed deadlines; a live connection must not
+	// inherit them, or every read would time out handshakeWait after connecting.
+	_ = conn.SetDeadline(time.Time{})
 	var (
 		pmu     sync.Mutex
 		pending       = map[int64]*Call{}

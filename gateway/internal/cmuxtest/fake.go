@@ -50,9 +50,19 @@ func errFrame(id int64, code, message string) []byte {
 	}{id, false, &rpcError{Code: code, Message: message}})
 }
 
+// Request is one decoded control-socket request handed to a handler.
+type Request struct {
+	ID     int64
+	Method string
+	Params json.RawMessage
+}
+
+// ReplyFunc answers a request on the connection it came from.
+type ReplyFunc func(ok bool, result any, code, message string)
+
 // Handler serves one method on a fake connection. It may block; that only
 // stalls this connection.
-type Handler func(reply func(ok bool, result any, code, message string))
+type Handler func(req Request, reply ReplyFunc)
 
 type subscriber struct {
 	conn net.Conn
@@ -114,6 +124,13 @@ func (f *Fake) SetHostStatus(raw string) {
 	f.mu.Lock()
 	f.hostStatus = json.RawMessage(raw)
 	f.mu.Unlock()
+}
+
+// HostStatusJSON returns the configured mobile.host.status payload.
+func (f *Fake) HostStatusJSON() json.RawMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.hostStatus
 }
 
 // Subscribes returns the params of every events.stream request received.
@@ -278,7 +295,7 @@ func (f *Fake) handle(conn net.Conn) {
 			f.mu.Unlock()
 			switch {
 			case h != nil:
-				h(reply)
+				h(Request{ID: req.ID, Method: req.Method, Params: req.Params}, reply)
 			case req.Method == "mobile.host.status":
 				reply(true, status, "", "")
 			default:
