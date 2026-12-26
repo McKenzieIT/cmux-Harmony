@@ -1,0 +1,80 @@
+import { Workspace } from '../model/CmuxProtocol';
+import { relativeTime, truncate } from '../common/Format';
+
+const EMPTY_WORKSPACE: Workspace = {
+  id: '',
+  title: '',
+  isSelected: false,
+  isPinned: false,
+  hasUnread: false,
+  unreadCount: 0,
+  lastActivityAt: 0,
+  preview: '',
+  currentDirectory: '',
+  terminals: []
+};
+
+/** One workspace in the list: title, preview, activity time and unread badge. */
+@ComponentV2
+export struct WorkspaceRow {
+  @Param ws: Workspace = EMPTY_WORKSPACE;
+  @Event onTap: () => void = (): void => {
+  };
+
+  build() {
+    Row({ space: 12 }) {
+      Column({ space: 4 }) {
+        Row({ space: 6 }) {
+          if (this.ws.isPinned) {
+            Text($r('app.string.home_pinned'))
+              .fontSize(10)
+              .fontColor($r('app.color.accent'))
+              .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+              .borderRadius(4)
+              .backgroundColor($r('app.color.background'))
+          }
+          Text(this.ws.title !== '' ? truncate(this.ws.title, 48) : truncate(this.ws.currentDirectory, 48))
+            .fontSize(15)
+            .fontWeight(this.ws.isSelected ? FontWeight.Bold : FontWeight.Normal)
+            .fontColor($r('app.color.text_primary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(VerticalAlign.Center)
+        if (this.ws.preview !== '') {
+          Text(this.ws.preview)
+            .fontSize(12)
+            .fontColor($r('app.color.text_secondary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        Text(relativeTime(this.ws.lastActivityAt))
+          .fontSize(11)
+          .fontColor($r('app.color.text_secondary'))
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      if (this.ws.unreadCount > 0) {
+        Text(this.ws.unreadCount > 99 ? '99+' : this.ws.unreadCount.toString())
+          .fontSize(11)
+          .fontColor($r('app.color.on_accent'))
+          .backgroundColor($r('app.color.badge'))
+          .borderRadius(9)
+          .height(18)
+          .constraintSize({ minWidth: 18 })
+          .padding({ left: 5, right: 5 })
+          .textAlign(TextAlign.Center)
+      }
+      Text('›')
+        .fontSize(22)
+        .fontColor($r('app.color.text_secondary'))
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+    .backgroundColor($r('app.color.surface'))
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.onTap();
+    })
+  }
+}

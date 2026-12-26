@@ -1,16 +1,72 @@
 {
   "string": [
-    {
-      "name": "module_desc",
-      "value": "cmux Harmony main module"
-    },
-    {
-      "name": "EntryAbility_desc",
-      "value": "cmux Harmony"
-    },
-    {
-      "name": "EntryAbility_label",
-      "value": "cmux Harmony"
-    }
+    { "name": "module_desc", "value": "cmux Harmony main module" },
+    { "name": "EntryAbility_desc", "value": "cmux Harmony" },
+    { "name": "EntryAbility_label", "value": "cmux Harmony" },
+
+    { "name": "pairing_title", "value": "Connect your Mac" },
+    { "name": "pairing_intro", "value": "Run cmux-harmony-gateway run on your Mac. It prints a QR code; scan it here to pair." },
+    { "name": "pairing_scan", "value": "Scan QR code" },
+    { "name": "pairing_or", "value": "Or enter manually" },
+    { "name": "pairing_host", "value": "Host" },
+    { "name": "pairing_host_hint", "value": "e.g. 192.168.1.20" },
+    { "name": "pairing_port", "value": "Port" },
+    { "name": "pairing_token", "value": "Token" },
+    { "name": "pairing_connect", "value": "Save and connect" },
+    { "name": "pairing_invalid", "value": "That is not a cmux Harmony pairing code" },
+    { "name": "pairing_scan_failed", "value": "Scan failed" },
+
+    { "name": "state_connecting", "value": "Connecting…" },
+    { "name": "state_connected", "value": "Connected" },
+    { "name": "state_disconnected", "value": "Disconnected, retrying" },
+    { "name": "state_upstream_down", "value": "Gateway reached, but cmux on the Mac is not answering. Make sure cmux is running." },
+    { "name": "state_refused", "value": "cmux refused the gateway. In cmux Settings → Automation set Socket control mode to Automation mode." },
+
+    { "name": "home_title", "value": "Workspaces" },
+    { "name": "home_empty", "value": "No workspaces yet" },
+    { "name": "home_no_terminal", "value": "This workspace has no terminal" },
+    { "name": "home_unpair", "value": "Unpair" },
+    { "name": "home_unpair_title", "value": "Unpair this Mac?" },
+    { "name": "home_unpair_message", "value": "The saved token is removed and the connection closed." },
+    { "name": "home_confirm", "value": "OK" },
+    { "name": "home_cancel", "value": "Cancel" },
+    { "name": "home_pinned", "value": "Pinned" },
+    { "name": "home_terminal_picker", "value": "Choose a terminal" },
+    { "name": "home_unread", "value": "%d unread" },
+
+    { "name": "feed_title", "value": "Approvals" },
+    { "name": "feed_empty", "value": "Nothing is waiting for you" },
+    { "name": "feed_permission", "value": "Permission request" },
+    { "name": "feed_question", "value": "Question" },
+    { "name": "feed_exit_plan", "value": "Exit plan mode" },
+    { "name": "feed_allow_once", "value": "Allow once" },
+    { "name": "feed_allow_always", "value": "Always allow" },
+    { "name": "feed_allow_all", "value": "Allow all" },
+    { "name": "feed_deny", "value": "Deny" },
+    { "name": "feed_submit", "value": "Submit" },
+    { "name": "feed_expand", "value": "Show more" },
+    { "name": "feed_collapse", "value": "Show less" },
+    { "name": "feed_tool_input", "value": "Tool input" },
+    { "name": "feed_open_terminal", "value": "Open terminal" },
+    { "name": "feed_mode_ultraplan", "value": "Ultra plan" },
+    { "name": "feed_mode_bypass", "value": "Bypass permissions" },
+    { "name": "feed_mode_auto_accept", "value": "Auto accept" },
+    { "name": "feed_mode_manual", "value": "Ask every time" },
+
+    { "name": "terminal_send", "value": "Send" },
+    { "name": "terminal_paste", "value": "Paste only" },
+    { "name": "terminal_input_hint", "value": "Type something to send" },
+    { "name": "terminal_fit_width", "value": "Fit width" },
+    { "name": "terminal_switch", "value": "Switch terminal" },
+    { "name": "terminal_loading", "value": "Loading terminal…" },
+    { "name": "terminal_no_surface", "value": "This workspace has no terminal to show" },
+    { "name": "terminal_offline", "value": "Waiting for connection…" },
+    { "name": "terminal_zoom_hint", "value": "Pinch to change the font size" },
+
+    { "name": "time_just_now", "value": "just now" },
+    { "name": "time_minutes_ago", "value": "%d min ago" },
+    { "name": "time_hours_ago", "value": "%d h ago" },
+    { "name": "time_days_ago", "value": "%d d ago" },
+    { "name": "time_inactive", "value": "inactive" }
   ]
 }
