@@ -61,6 +61,7 @@
     { "name": "terminal_loading", "value": "Loading terminal…" },
     { "name": "terminal_no_surface", "value": "This workspace has no terminal to show" },
     { "name": "terminal_offline", "value": "Waiting for connection…" },
+    { "name": "terminal_too_wide", "value": "This terminal is %d columns wide; fitting it would be too small, so the font size is fixed. Scroll to pan." },
     { "name": "terminal_zoom_hint", "value": "Pinch to change the font size" },
 
     { "name": "time_just_now", "value": "just now" },

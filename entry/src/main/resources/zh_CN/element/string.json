@@ -61,6 +61,7 @@
     { "name": "terminal_loading", "value": "正在加载终端…" },
     { "name": "terminal_no_surface", "value": "这个工作区没有可显示的终端" },
     { "name": "terminal_offline", "value": "等待连接…" },
+    { "name": "terminal_too_wide", "value": "终端有 %d 列，适应宽度会太小，已改用固定字号，可以左右滑动查看" },
     { "name": "terminal_zoom_hint", "value": "双指缩放调整字号" },
 
     { "name": "time_just_now", "value": "刚刚" },

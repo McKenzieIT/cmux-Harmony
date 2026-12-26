@@ -29,6 +29,8 @@ const MIN_FONT: number = 8;
 const MAX_FONT: number = 30;
 /** Terminal cells are about twice as tall as they are wide. */
 const CELL_ASPECT: number = 2.1;
+/** Below this cell width the text is too small to read on a phone. */
+const MIN_FIT_CELL: number = 5;
 
 /**
  * The terminal page. It polls mobile.terminal.replay for the open surface and
@@ -58,6 +60,7 @@ export struct TerminalView {
   @Local viewW: number = 360;
   @Local status: string = '';
   @Local loading: boolean = true;
+  private fitHintShown: boolean = false;
 
   aboutToAppear(): void {
     this.anchorScreen = this.store.screenAnchor;
@@ -132,6 +135,14 @@ export struct TerminalView {
     const m = this.model;
     if (m.columns <= 0 || m.rows <= 0) {
       return;
+    }
+    if (this.fitWidth && Math.floor(this.viewW / m.columns) < MIN_FIT_CELL) {
+      // Too many columns to stay legible: switch to a fixed font size and pan.
+      this.fitWidth = false;
+      if (!this.fitHintShown) {
+        this.fitHintShown = true;
+        this.store.showToast(RES.string('terminal_too_wide', m.columns));
+      }
     }
     let cw = 8;
     let ch = 17;
