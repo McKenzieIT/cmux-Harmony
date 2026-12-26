@@ -1,0 +1,432 @@
+package cmuxtest
+
+import (
+	"encoding/json"
+	"fmt"
+	"sync"
+	"time"
+)
+
+// demoStyle is one entry of the render grid's style table.
+type demoStyle struct {
+	id    int
+	extra map[string]any
+}
+
+var demoStyles = []demoStyle{
+	{id: 0},
+	{id: 1, extra: map[string]any{"foreground": "#7EE787", "bold": true}},            // prompt, pass
+	{id: 2, extra: map[string]any{"foreground": "#8B949E", "faint": true}},           // dim
+	{id: 3, extra: map[string]any{"foreground": "#F2C14E"}},                          // warning
+	{id: 4, extra: map[string]any{"foreground": "#79C0FF", "bold": true}},            // heading
+	{id: 5, extra: map[string]any{"foreground": "#FFFFFF", "background": "#1F6FEB"}}, // status bar
+	{id: 6, extra: map[string]any{"foreground": "#FF7B72"}},                          // error
+	{id: 7, extra: map[string]any{"foreground": "#79C0FF"}},                          // path
+	{id: 8, extra: map[string]any{"bold": true}},
+	{id: 9, extra: map[string]any{"underline": true}},
+	{id: 10, extra: map[string]any{"inverse": true}},
+}
+
+type demoSpan struct {
+	text  string
+	style int
+}
+
+type demoLine []demoSpan
+
+type demoTerminal struct {
+	surfaceID string
+	title     string
+	heading   string
+	body      []demoLine
+	// typed is the text after the prompt; history holds lines produced by input.
+	typed   string
+	history []demoLine
+}
+
+type demoWorkspace struct {
+	id         string
+	title      string
+	directory  string
+	preview    string
+	unread     int
+	pinned     bool
+	lastActive time.Time
+	terminals  []*demoTerminal
+}
+
+type demoFeedItem map[string]any
+
+// Demo is a fake cmux with realistic data: workspaces, terminal grids that
+// change every second and pending approvals. It backs manual testing of the
+// clients; NewDemo wires it up.
+type Demo struct {
+	*Fake
+
+	mu           sync.Mutex
+	workspaces   []*demoWorkspace
+	terminals    map[string]*demoTerminal
+	feed         []demoFeedItem
+	baseRevision int64
+	selected     string
+}
+
+const demoColumns = 100
+const demoRows = 30
+
+// NewDemo starts the demo fake on a loopback port.
+func NewDemo() *Demo {
+	d := &Demo{
+		Fake:         New(),
+		terminals:    map[string]*demoTerminal{},
+		baseRevision: 1000,
+		selected:     "ws-api",
+	}
+	now := time.Now()
+	apiTerm := &demoTerminal{surfaceID: "surf-api", title: "zsh", heading: "api-server", body: zshBody()}
+	docsTerm := &demoTerminal{surfaceID: "surf-docs", title: "zsh", heading: "docs-site", body: docsBody()}
+	dbTerm := &demoTerminal{surfaceID: "surf-db", title: "psql", heading: "迁移", body: dbBody()}
+	shTerm := &demoTerminal{surfaceID: "surf-db-sh", title: "zsh", heading: "数据迁移", body: zshBody()}
+	for _, t := range []*demoTerminal{apiTerm, docsTerm, dbTerm, shTerm} {
+		d.terminals[t.surfaceID] = t
+	}
+	d.workspaces = []*demoWorkspace{
+		{id: "ws-api", title: "api-server", directory: "~/work/api-server", preview: "✔ 15 passed, 1 failed", lastActive: now.Add(-20 * time.Second), pinned: true, terminals: []*demoTerminal{apiTerm}},
+		{id: "ws-docs", title: "docs-site", directory: "~/work/docs-site", preview: "Waiting for approval: npm run build", unread: 3, lastActive: now.Add(-5 * time.Second), terminals: []*demoTerminal{docsTerm}},
+		{id: "ws-db", title: "数据迁移", directory: "~/work/migration", preview: "SELECT count(*) FROM legacy.users;", lastActive: now.Add(-3 * time.Hour), terminals: []*demoTerminal{dbTerm, shTerm}},
+	}
+	d.feed = []demoFeedItem{
+		{
+			"id": "feed-1", "kind": "permissionRequest", "status": "pending", "title": "Bash 命令需要批准",
+			"request_id": "req-1", "tool_name": "Bash", "tool_input": "rm -rf ./build && npm run build",
+			"workspace_id": "ws-api", "surface_id": "surf-api", "workspace_title": "api-server", "surface_title": "zsh",
+			"created_at": now.Add(-2 * time.Minute).Format(time.RFC3339),
+		},
+		{
+			"id": "feed-2", "kind": "question", "status": "pending", "title": "要启用哪些 lint 工具？",
+			"request_id": "req-2", "workspace_id": "ws-docs", "surface_id": "surf-docs",
+			"workspace_title": "docs-site", "surface_title": "zsh",
+			"question_prompt": "选择所有适用的选项。", "question_multi_select": true,
+			"questions": []any{map[string]any{
+				"id": "q1", "multi_select": true, "header": "Lint", "prompt": "选择所有适用的选项。",
+				"options": []any{
+					map[string]any{"id": "eslint", "label": "ESLint", "description": "TypeScript 静态检查"},
+					map[string]any{"id": "prettier", "label": "Prettier", "description": "代码格式化"},
+					map[string]any{"id": "stylelint", "label": "Stylelint", "description": "CSS 检查"},
+				},
+			}},
+			"created_at": now.Add(-40 * time.Second).Format(time.RFC3339),
+		},
+		{
+			"id": "feed-3", "kind": "exitPlan", "status": "pending", "title": "计划已完成，准备开始",
+			"request_id": "req-3", "workspace_id": "ws-db", "surface_id": "surf-db", "workspace_title": "数据迁移", "surface_title": "psql",
+			"plan_summary": "1. 导出旧表  2. 转换编码  3. 导入新表并校验行数", "default_mode": "autoAccept",
+			"created_at": now.Add(-10 * time.Second).Format(time.RFC3339),
+		},
+	}
+	d.SetHostStatus(`{"mac_display_name":"McKenzie 的 Mac","mac_app_version":"0.65.2.2","terminal_fidelity":"render_grid",
+		"workspace_count":3,"capabilities":["terminal.replay.v1","terminal.render_grid.v1","terminal.render_grid.screen_anchor.v1","feed.v1","events.v1"]}`)
+
+	d.On("mobile.workspace.list", func(_ Request, reply ReplyFunc) { reply(true, d.workspaceList(), "", "") })
+	d.On("mobile.terminal.replay", d.replay)
+	d.On("mobile.terminal.input", d.input)
+	d.On("mobile.terminal.paste", d.paste)
+	d.On("workspace.select", d.selectWorkspace)
+	d.On("feed.list", func(_ Request, reply ReplyFunc) { reply(true, d.feedList(), "", "") })
+	d.On("feed.permission.reply", func(req Request, reply ReplyFunc) { d.resolve(req, reply) })
+	d.On("feed.question.reply", func(req Request, reply ReplyFunc) { d.resolve(req, reply) })
+	d.On("feed.exit_plan.reply", func(req Request, reply ReplyFunc) { d.resolve(req, reply) })
+	return d
+}
+
+func zshBody() []demoLine {
+	return []demoLine{
+		{},
+		{{"> cmux-harmony-gateway@0.1.0 test", 8}},
+		{{"> node --test", 8}},
+		{},
+		{{"✔ charWidth tables are sorted and widths follow wcwidth rules ", 1}, {"(0.287ms)", 2}},
+		{{"✔ layoutSpan keeps combining marks and joined sequences together ", 1}, {"(0.3ms)", 2}},
+		{{"✔ GridModel applies full frames and detects unchanged ones ", 1}, {"(0.571ms)", 2}},
+		{{"✔ PeriodicPoller kick runs at once ", 1}, {"(62ms)", 2}},
+		{{"⚠ PeriodicPoller runs on schedule, kicks and stops is slow ", 3}, {"(171ms)", 2}},
+		{{"✖ decodeFeedList keeps only actionable items", 6}},
+		{{"  expected 2, got 3", 2}},
+		{},
+		{{"文件", 4}, {"        ", 0}, {"tests", 7}, {"      ", 0}, {"pass", 7}, {"      ", 0}, {"fail", 7}},
+		{{"proto.js        16          15          1", 0}},
+		{},
+		{{"中文输出测试：终端网格渲染正常，标点「，。」和全角字符ＡＢＣ。", 0}},
+		{{"🚀 构建完成 — 用时 1.2 秒 👨‍👩‍👧‍👦 ✓ ⚠ ✖", 0}},
+		{{"https://github.com/McKenzieIT/cmux-Harmony", 9}},
+		{{" NORMAL ", 10}, {" ", 0}, {"app.js", 8}, {"   ", 0}, {"utf-8", 2}, {"   ", 0}, {"100% ", 2}, {"☰", 0}},
+		{},
+	}
+}
+
+func docsBody() []demoLine {
+	return []demoLine{
+		{},
+		{{"> vite build", 8}},
+		{{"vite v5.4.2 building for production…", 2}},
+		{{"✓ 42 modules transformed.", 1}},
+		{},
+		{{"dist/index.html  ", 0}, {"1.84 kB", 2}, {" │ gzip:  0.64 kB", 2}},
+		{{"dist/app.js     ", 0}, {"84.21 kB", 2}, {" │ gzip: 27.93 kB", 2}},
+		{},
+		{{"Claude Code wants to run:", 0}},
+		{{"npm run deploy -- --prod", 8}},
+		{},
+		{{"Do you want to proceed?", 3}},
+		{{"❯ 1. Yes", 4}},
+		{{"  2. Yes, and don't ask again for this session", 0}},
+		{{"  3. No (esc)", 0}},
+		{},
+		{{"中文文档：", 4}, {"docs/quick-start.md 已更新，等待审阅。", 0}},
+	}
+}
+
+func dbBody() []demoLine {
+	return []demoLine{
+		{},
+		{{"migration=# SELECT status, count(*) FROM legacy.users GROUP BY status ORDER BY 1;", 8}},
+		{},
+		{{"   status    ", 4}, {"│", 0}, {" count ", 4}},
+		{{"─────────────┼────────", 0}},
+		{{"   active    │  42117", 0}},
+		{{"   pending   │    318", 0}},
+		{{"   banned    │     27", 0}},
+		{{"(3 rows)", 2}},
+		{},
+		{{"Time: 1841.552 ms", 2}},
+		{},
+		{{"migration=# ", 1}},
+	}
+}
+
+func (d *Demo) workspaceList() map[string]any {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	list := make([]any, 0, len(d.workspaces))
+	for _, ws := range d.workspaces {
+		terms := make([]any, 0, len(ws.terminals))
+		for _, t := range ws.terminals {
+			terms = append(terms, map[string]any{"surface_id": t.surfaceID, "title": t.title})
+		}
+		list = append(list, map[string]any{
+			"id": ws.id, "title": ws.title, "current_directory": ws.directory, "preview": ws.preview,
+			"is_selected": ws.id == d.selected, "is_pinned": ws.pinned, "has_unread": ws.unread > 0, "unread_count": ws.unread,
+			"last_activity_at": ws.lastActive.Unix(), "terminals": terms,
+		})
+	}
+	return map[string]any{"workspaces": list, "host_status": json.RawMessage(d.HostStatusJSON())}
+}
+
+func (d *Demo) feedList() map[string]any {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	items := make([]any, 0, len(d.feed))
+	for _, it := range d.feed {
+		items = append(items, it)
+	}
+	return map[string]any{"items": items}
+}
+
+func (d *Demo) resolve(req Request, reply ReplyFunc) {
+	var p struct {
+		RequestID string `json:"request_id"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	d.mu.Lock()
+	kept := d.feed[:0]
+	found := false
+	for _, it := range d.feed {
+		if it["request_id"] == p.RequestID {
+			found = true
+			continue
+		}
+		kept = append(kept, it)
+	}
+	d.feed = kept
+	d.mu.Unlock()
+	if !found {
+		reply(false, nil, "not_found", "no such pending request")
+		return
+	}
+	reply(true, map[string]bool{"delivered": true}, "", "")
+	d.EmitEvent("feed.item.resolved", map[string]string{"request_id": p.RequestID})
+}
+
+func (d *Demo) selectWorkspace(req Request, reply ReplyFunc) {
+	var p struct {
+		WorkspaceID string `json:"workspace_id"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	d.mu.Lock()
+	d.selected = p.WorkspaceID
+	for _, ws := range d.workspaces {
+		if ws.id == p.WorkspaceID {
+			ws.lastActive = time.Now()
+			ws.unread = 0
+		}
+	}
+	d.mu.Unlock()
+	reply(true, map[string]bool{"selected": true}, "", "")
+}
+
+func (d *Demo) terminal(req Request) *demoTerminal {
+	var p struct {
+		SurfaceID string `json:"surface_id"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.terminals[p.SurfaceID]
+}
+
+func (d *Demo) replay(req Request, reply ReplyFunc) {
+	t := d.terminal(req)
+	if t == nil {
+		reply(false, nil, "not_found", "no such surface")
+		return
+	}
+	now := time.Now()
+	d.mu.Lock()
+	revision := d.baseRevision + now.Unix()
+	spans := t.grid(now)
+	d.mu.Unlock()
+	grid := map[string]any{
+		"format": "cmux.render-grid.v1", "surface_id": t.surfaceID, "state_seq": revision, "applied_input_sequence": 3,
+		"render_epoch": "demo-epoch", "render_revision": revision, "columns": demoColumns, "rows": demoRows,
+		"cursor": map[string]any{"row": t.cursorRow(), "column": t.cursorColumn(), "visible": true, "style": "block", "blinking": false},
+		"full":   true, "cleared_rows": []int{},
+		"styles":    demoStyleTable(),
+		"row_spans": spans, "active_screen": "primary",
+		"terminal_foreground": "#D4D4D4", "terminal_background": "#1E1E1E",
+		"scrollback_rows": 0, "scrollback_spans": []any{}, "anchor": "screen", "scrolled_rows": 0, "history_rows": 0,
+	}
+	reply(true, map[string]any{
+		"surface_id": t.surfaceID, "render_grid": grid, "seq": revision, "columns": demoColumns, "rows": demoRows,
+		"host_elapsed_ms": 1.8, "size_state": map[string]any{"stable": true}, "self_participant_id": "demo",
+	}, "", "")
+}
+
+func (d *Demo) input(req Request, reply ReplyFunc) {
+	var p struct {
+		SurfaceID string `json:"surface_id"`
+		Text      string `json:"text"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	t := d.terminal(req)
+	if t == nil {
+		reply(false, nil, "not_found", "no such surface")
+		return
+	}
+	d.mu.Lock()
+	switch p.Text {
+	case "\r":
+		t.history = append(t.history, demoLine{{"[demo] ran: " + t.typed, 3}})
+		t.typed = ""
+	case "\u0003":
+		t.typed += "^C"
+	case "\u001b":
+	default:
+		t.typed += p.Text
+	}
+	d.mu.Unlock()
+	reply(true, map[string]any{"input_ack": map[string]any{"status": 1}}, "", "")
+}
+
+func (d *Demo) paste(req Request, reply ReplyFunc) {
+	var p struct {
+		SurfaceID string `json:"surface_id"`
+		Text      string `json:"text"`
+		SubmitKey string `json:"submit_key"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	t := d.terminal(req)
+	if t == nil {
+		reply(false, nil, "not_found", "no such surface")
+		return
+	}
+	d.mu.Lock()
+	t.typed += p.Text
+	if p.SubmitKey != "none" {
+		t.history = append(t.history, demoLine{{"[demo] sent: " + t.typed, 3}})
+		t.typed = ""
+	}
+	d.mu.Unlock()
+	reply(true, map[string]bool{"submitted": p.SubmitKey != "none"}, "", "")
+}
+
+func demoStyleTable() []map[string]any {
+	out := make([]map[string]any, 0, len(demoStyles))
+	for _, s := range demoStyles {
+		m := map[string]any{"id": s.id}
+		for k, v := range s.extra {
+			m[k] = v
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// demoWidth counts terminal cells the way the clients do: CJK and emoji take two.
+func demoWidth(text string) int {
+	w := 0
+	for _, r := range text {
+		if r >= 0x1100 {
+			w += 2
+		} else {
+			w++
+		}
+	}
+	return w
+}
+
+// grid renders the terminal: a first command, the body, lines produced by
+// input, a clock that changes every second, the prompt line and a status bar.
+// Callers hold d.mu.
+func (t *demoTerminal) grid(now time.Time) []any {
+	spans := make([]any, 0, 96)
+	put := func(row int, line demoLine) {
+		col := 0
+		for _, s := range line {
+			if s.text == "" {
+				continue
+			}
+			spans = append(spans, map[string]any{"row": row, "column": col, "style_id": s.style, "text": s.text})
+			col += demoWidth(s.text)
+		}
+	}
+	prompt := demoLine{{"mcken@studio ", 1}, {t.heading + " ", 4}, {"% ", 2}}
+	row := 0
+	put(row, append(append(demoLine{}, prompt...), demoLine{{"npm test", 0}}...))
+	row++
+	for _, line := range t.body {
+		if row >= demoRows-4 {
+			break
+		}
+		put(row, line)
+		row++
+	}
+	for _, line := range t.history {
+		if row >= demoRows-4 {
+			break
+		}
+		put(row, line)
+		row++
+	}
+	put(demoRows-3, demoLine{{fmt.Sprintf("⏱ %s   rev %d", now.Format("15:04:05"), 1000+now.Unix()), 2}})
+	put(demoRows-2, append(append(demoLine{}, prompt...), demoLine{{t.typed, 0}}...))
+	put(demoRows-1, demoLine{{fmt.Sprintf(" %s ", t.heading), 5}, {fmt.Sprintf("  %d cols × %d rows ", demoColumns, demoRows), 5}})
+	return spans
+}
+
+func (t *demoTerminal) cursorRow() int {
+	return demoRows - 2
+}
+
+func (t *demoTerminal) cursorColumn() int {
+	return demoWidth("mcken@studio " + t.heading + " % " + t.typed)
+}

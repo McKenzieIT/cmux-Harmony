@@ -1,0 +1,231 @@
+'use strict';
+// Unit tests for the web client's DOM-free logic. Run with `node --test`
+// (go test runs them too when Node is installed).
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const P = require('../static/proto.js');
+
+test('charWidth tables are sorted and widths follow wcwidth rules', () => {
+  assert.equal(P.rangesAreSorted(), true);
+  assert.equal(P.charWidth(0x61), 1);
+  assert.equal(P.charWidth(0x1B), 0);
+  assert.equal(P.charWidth(0x4E2D), 2);
+  assert.equal(P.charWidth(0x3000), 2);
+  assert.equal(P.charWidth(0x1F600), 2);
+  assert.equal(P.charWidth(0x0301), 0);
+  assert.equal(P.charWidth(0xFE0F), 0);
+  assert.equal(P.charWidth(0x200D), 0);
+  assert.equal(P.charWidth(0x1160), 0);
+  assert.equal(P.charWidth(0xAC00), 2);
+});
+
+test('layoutSpan places clusters on consecutive columns', () => {
+  assert.deepEqual(P.layoutSpan('ab', 3), [
+    { text: 'a', column: 3, width: 1 },
+    { text: 'b', column: 4, width: 1 }
+  ]);
+  assert.equal(P.spanWidth('中文'), 4);
+  assert.equal(P.spanWidth('a中'), 3);
+  assert.equal(P.spanWidth(''), 0);
+});
+
+test('layoutSpan keeps combining marks and joined sequences together', () => {
+  const clusters = P.layoutSpan('e\u0301x', 0);
+  assert.equal(clusters.length, 2);
+  assert.equal(clusters[0].text, 'e\u0301');
+  assert.equal(clusters[1].column, 1);
+
+  const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}';
+  const joined = P.layoutSpan(family, 5);
+  assert.equal(joined.length, 1);
+  assert.equal(joined[0].text, family);
+  assert.equal(joined[0].column, 5);
+  assert.equal(joined[0].width, 2);
+
+  const leading = P.layoutSpan('\u0301a', 0);
+  assert.equal(leading.length, 1);
+  assert.equal(leading[0].text, 'a');
+});
+
+function span(row, column, text) {
+  return { row: row, column: column, styleId: 0, text: text };
+}
+
+function grid(full, epoch, revision, spans, cleared) {
+  return {
+    surfaceId: 's', columns: 4, rows: 3, full: full, styles: [], rowSpans: spans,
+    clearedRows: cleared || [], cursor: null, renderEpoch: epoch, renderRevision: revision
+  };
+}
+
+test('GridModel applies full frames and detects unchanged ones', () => {
+  const m = new P.GridModel();
+  assert.equal(m.isEmpty(), true);
+  assert.equal(m.apply(grid(true, 'e1', 1, [span(0, 0, 'abc'), span(2, 1, 'z')])), P.ApplyResult.CHANGED);
+  assert.equal(m.columns, 4);
+  assert.equal(m.rows, 3);
+  assert.equal(m.textForRow(0), 'abc');
+  assert.equal(m.textForRow(1), '');
+  assert.equal(m.textForRow(2), 'z');
+  assert.equal(m.apply(grid(true, 'e1', 1, [span(0, 0, 'abc'), span(2, 1, 'z')])), P.ApplyResult.UNCHANGED);
+  assert.equal(m.apply(grid(true, 'e1', 2, [span(0, 0, 'new')])), P.ApplyResult.CHANGED);
+  assert.equal(m.textForRow(0), 'new');
+  assert.equal(m.textForRow(2), '');
+});
+
+test('GridModel applies deltas to the listed rows only', () => {
+  const m = new P.GridModel();
+  m.apply(grid(true, 'e1', 1, [span(0, 0, 'aaa'), span(1, 0, 'bbb'), span(2, 0, 'ccc')]));
+  assert.equal(m.apply(grid(false, 'e1', 2, [span(1, 0, 'XY')])), P.ApplyResult.CHANGED);
+  assert.equal(m.textForRow(0), 'aaa');
+  assert.equal(m.textForRow(1), 'XY');
+  assert.equal(m.textForRow(2), 'ccc');
+  assert.equal(m.apply(grid(false, 'e1', 3, [], [0])), P.ApplyResult.CHANGED);
+  assert.equal(m.textForRow(0), '');
+  assert.equal(m.apply(grid(false, 'e1', 3, [])), P.ApplyResult.UNCHANGED);
+});
+
+test('GridModel asks for a full frame when a delta cannot be placed', () => {
+  const m = new P.GridModel();
+  m.apply(grid(true, 'e1', 1, [span(0, 0, 'aaa')]));
+  assert.equal(m.apply(grid(false, 'e2', 2, [span(1, 0, 'b')])), P.ApplyResult.NEEDS_FULL);
+  assert.equal(m.textForRow(0), 'aaa');
+  const resized = grid(false, 'e1', 2, [span(1, 0, 'b')]);
+  resized.columns = 40;
+  assert.equal(m.apply(resized), P.ApplyResult.NEEDS_FULL);
+});
+
+test('GridModel ignores out-of-range spans and unknown styles fall back', () => {
+  const m = new P.GridModel();
+  m.apply(grid(true, 'e1', 1, [span(99, 0, 'nope'), span(-1, 0, 'nope'), span(1, 0, 'yes')]));
+  assert.equal(m.textForRow(1), 'yes');
+  assert.equal(m.styleFor(42).id, 0);
+});
+
+test('decodeReplay reads a replay result', () => {
+  const result = JSON.parse(`{"surface_id":"s1","render_grid":{
+    "format":"cmux.render-grid.v1","surface_id":"s1","state_seq":12,"render_epoch":"epoch-1","render_revision":57,
+    "columns":3,"rows":2,"cursor":{"row":1,"column":2,"visible":true},"full":true,"cleared_rows":[],
+    "styles":[{"id":0},{"id":3,"foreground":"#ff0000","bold":true}],
+    "row_spans":[{"row":0,"column":0,"style_id":3,"text":"$ ls"},{"row":1,"column":0,"style_id":0,"text":"中文"}],
+    "terminal_foreground":"#cccccc","terminal_background":"#111111"}}`);
+  const g = P.decodeReplay(result);
+  assert.notEqual(g, null);
+  assert.equal(g.columns, 3);
+  assert.equal(g.rows, 2);
+  assert.equal(g.renderRevision, 57);
+  assert.equal(g.rowSpans.length, 2);
+  assert.equal(g.rowSpans[0].styleId, 3);
+  assert.equal(g.styles[1].bold, true);
+  assert.equal(g.styles[1].foreground, '#ff0000');
+  assert.equal(g.background, '#111111');
+  assert.equal(g.cursor.row, 1);
+  assert.equal(P.decodeReplay({ render_grid: { columns: 0, rows: 0 } }), null);
+  assert.equal(P.decodeReplay(null), null);
+});
+
+test('decodeWorkspaceList drops entries without an id', () => {
+  const r = P.decodeWorkspaceList(JSON.parse(`{
+    "workspaces":[
+      {"id":"w1","title":"api","is_selected":true,"is_pinned":true,"unread_count":3,"last_activity_at":1700000000,
+       "terminals":[{"surface_id":"s1","title":"zsh"}]},
+      {"id":"w2","title":"docs","terminals":[]},
+      {"title":"no id"}],
+    "host_status":{"mac_display_name":"Studio","capabilities":["terminal.render_grid.v1"]}}`));
+  assert.equal(r.workspaces.length, 2);
+  assert.equal(r.workspaces[0].isSelected, true);
+  assert.equal(r.workspaces[0].unreadCount, 3);
+  assert.equal(r.workspaces[0].terminals[0].surfaceId, 's1');
+  assert.equal(r.workspaces[1].terminals.length, 0);
+  assert.equal(r.hostStatus.macDisplayName, 'Studio');
+});
+
+test('decodeFeedList keeps only actionable items', () => {
+  const items = P.decodeFeedList(JSON.parse(`{"items":[
+    {"id":"i1","kind":"permissionRequest","status":"pending","request_id":"r1","tool_name":"Bash",
+     "tool_input":{"command":"rm -rf build"},"workspace_title":"api"},
+    {"id":"i2","kind":"question","status":"pending","request_id":"r2",
+     "questions":[{"id":"q1","multi_select":true,"header":"Style","prompt":"Which?",
+       "options":[{"id":"a","label":"A"},{"id":"b","label":"B","description":"second"}]}]},
+    {"id":"i3","kind":"toolUse","status":"telemetry","request_id":"r3"},
+    {"id":"i4","kind":"permissionRequest","status":"pending"}]}`));
+  assert.equal(items.length, 2);
+  assert.equal(items[0].kind, P.FEED_KIND.PERMISSION);
+  assert.equal(items[0].toolInput, '{"command":"rm -rf build"}');
+  assert.equal(items[1].kind, P.FEED_KIND.QUESTION);
+  assert.equal(items[1].questions[0].options[1].description, 'second');
+});
+
+test('decodeGateway understands hello and upstream_state', () => {
+  const hello = P.decodeGateway(JSON.parse(`{"type":"gateway","event":"hello","data":{"gateway_version":"t","protocol":1,
+    "upstream":{"socket_path":"/tmp/cmux.sock","rpc_connected":false,"events_connected":false}}}`));
+  assert.equal(hello.event, 'hello');
+  assert.equal(hello.upstream.rpcConnected, false);
+
+  const state = P.decodeGateway(JSON.parse(`{"type":"gateway","event":"upstream_state","data":{
+    "socket_path":"/tmp/cmux.sock","rpc_connected":true,"events_connected":true,
+    "host_status":{"mac_display_name":"Studio","capabilities":["terminal.render_grid.v1"]}}}`));
+  assert.equal(state.event, 'upstream_state');
+  assert.equal(state.upstream.rpcConnected, true);
+  assert.equal(state.upstream.eventsConnected, true);
+  assert.equal(state.upstream.hostStatus.mac_display_name, 'Studio');
+
+  const refused = P.decodeGateway(JSON.parse('{"type":"gateway","event":"upstream_state","data":{"rpc_connected":false,"refused":true,"hint":"set mode"}}'));
+  assert.equal(refused.upstream.refused, true);
+  assert.equal(refused.upstream.hint, 'set mode');
+  assert.equal(P.decodeGateway({ event: 'nope' }), null);
+});
+
+test('decodeEvent returns null for non-events', () => {
+  const ev = P.decodeEvent({ type: 'event', seq: 7, name: 'workspace.renamed', category: 'workspace', workspace_id: 'w1' });
+  assert.equal(ev.name, 'workspace.renamed');
+  assert.equal(ev.seq, 7);
+  assert.equal(P.decodeEvent({ type: 'heartbeat', seq: 8 }), null);
+});
+
+test('parseHash reads the web pairing payload', () => {
+  const token = 'abcdefghijklmnopqrstuvwxyz012345';
+  assert.deepEqual(P.parseHash('#v=1&t=' + token + '&n=My+Mac'), { version: '1', token: token, name: 'My Mac' });
+  assert.deepEqual(P.parseHash('v=1&t=' + token), { version: '1', token: token, name: '' });
+  assert.equal(P.parseHash(''), null);
+  assert.equal(P.parseHash('#v=1'), null);
+  assert.equal(P.parseHash('#t=short'), null);
+  assert.equal(P.parseHash(null), null);
+});
+
+test('describeError formats gateway and cmux errors', () => {
+  assert.equal(P.describeError({ error: { code: 'not_found', message: 'no such surface' } }), 'not_found: no such surface');
+  assert.equal(P.describeError({ ok: true }), 'unknown error');
+});
+
+test('PeriodicPoller runs on schedule, kicks and stops', async () => {
+  let calls = 0;
+  const poller = new P.PeriodicPoller(() => {
+    calls++;
+    if (calls === 1) {
+      throw new Error('boom');
+    }
+    return Promise.resolve(15);
+  });
+  poller.start(15);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(calls >= 2, true);
+  poller.stop();
+  const atStop = calls;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(calls, atStop);
+});
+
+test('PeriodicPoller kick runs at once', async () => {
+  let calls = 0;
+  const poller = new P.PeriodicPoller(() => {
+    calls++;
+    return Promise.resolve(10000);
+  });
+  poller.start(10000);
+  poller.kick();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  poller.stop();
+  assert.equal(calls, 1);
+});

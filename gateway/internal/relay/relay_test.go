@@ -292,3 +292,137 @@ func TestNullParamsAreNotForwarded(t *testing.T) {
 		t.Fatalf("null params should not reach cmux: %v", m)
 	}
 }
+
+func TestServesWebClient(t *testing.T) {
+	h := startRelay(t)
+	for path, want := range map[string]string{
+		"/":                     "<!DOCTYPE html>",
+		"/app.js":               "cmux Harmony web client",
+		"/style.css":            "--background",
+		"/manifest.webmanifest": "cmux Harmony",
+		"/proto.js":             "charWidth",
+		"/icon-192.png":         "\x89PNG",
+	} {
+		resp, err := http.Get(h.base + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || !strings.Contains(string(body), want) {
+			t.Fatalf("GET %s = %d, %d bytes", path, resp.StatusCode, len(body))
+		}
+		if path == "/" && strings.Contains(string(body), h.token) {
+			t.Fatalf("the page must not embed the pairing token")
+		}
+	}
+}
+
+func TestWebSocketTokenViaQueryParameter(t *testing.T) {
+	h := startRelay(t)
+	wsUrl := "ws" + strings.TrimPrefix(h.base, "http") + "/ws"
+	ws, resp, err := websocket.DefaultDialer.Dial(wsUrl+"?token=secret", nil)
+	if err != nil {
+		t.Fatalf("dial with the token in the query failed: %v (%v)", err, resp)
+	}
+	ws.Close()
+	if _, resp, err = websocket.DefaultDialer.Dial(wsUrl+"?token=wrong", nil); err == nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("a wrong query token must be rejected with 401, got %v", resp)
+	}
+}
+
+// startRelayWith wires the relay to the given fake cmux and logs what happens
+// upstream, so failures in longer tests can be read off the test log.
+func startRelayWith(t *testing.T, fake *cmuxtest.Fake, token string) *harness {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(testLogWriter{t}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ctx, cancel := context.WithCancel(context.Background())
+	resolver := &cmux.Resolver{Explicit: fake.Endpoint()}
+	hub := NewHub(log, "test", "127.0.0.1:0")
+	rpc := cmux.NewRPC(log, resolver, "", hub.OnRPCState)
+	rpc.SetUnsolicitedHandler(hub.OnUnsolicited)
+	hub.SetRPC(rpc)
+	events := cmux.NewEvents(log, resolver, "")
+	events.Sink = hub.Broadcast
+	events.OnState = hub.OnEventsState
+	go rpc.Run(ctx)
+	go events.Run(ctx)
+	srv := httptest.NewServer(NewServer(log, hub, token, "test").Handler())
+	t.Cleanup(func() {
+		srv.Close()
+		cancel()
+		rpc.Shutdown()
+		events.Shutdown()
+		<-rpc.Done()
+		<-events.Done()
+		fake.Close()
+	})
+	return &harness{
+		fake:  fake,
+		hub:   hub,
+		token: token,
+		base:  srv.URL,
+		url:   "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws",
+	}
+}
+
+type testLogWriter struct{ t *testing.T }
+
+func (w testLogWriter) Write(p []byte) (int, error) {
+	w.t.Log(strings.TrimSpace(string(p)))
+	return len(p), nil
+}
+
+// TestDemoKeepsUpstreamUp drives the demo fake the way the web client does
+// (terminal, feed and workspace polling plus an approval) and checks that the
+// gateway's link to cmux survives the traffic.
+func TestDemoKeepsUpstreamUp(t *testing.T) {
+	h := startRelayWith(t, cmuxtest.NewDemo().Fake, "secret")
+	ws := dialOK(t, h)
+	hello := read(t, ws)
+	if !upstreamReady(hello) {
+		awaitUpstream(t, ws)
+	}
+
+	// A background reader drains the socket and notes any upstream drop.
+	dropped := make(chan struct{}, 1)
+	go func() {
+		for {
+			_ = ws.SetReadDeadline(time.Now().Add(60 * time.Second))
+			_, data, err := ws.ReadMessage()
+			if err != nil {
+				return
+			}
+			if strings.Contains(string(data), `"rpc_connected":false`) {
+				select {
+				case dropped <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+
+	nextID := 0
+	sendReq := func(method, params string) {
+		nextID++
+		send(t, ws, fmt.Sprintf(`{"id":%d,"method":"%s","params":%s}`, nextID, method, params))
+	}
+	sendReq("feed.permission.reply", `{"request_id":"req-1","mode":"once"}`)
+	deadline := time.Now().Add(12 * time.Second)
+	for i := 0; time.Now().Before(deadline); i++ {
+		if i%28 == 0 {
+			sendReq("mobile.workspace.list", "null")
+		}
+		sendReq("feed.list", `{"pending_only":true}`)
+		sendReq("mobile.terminal.replay", `{"surface_id":"surf-api","anchor":"screen"}`)
+		time.Sleep(350 * time.Millisecond)
+	}
+	select {
+	case <-dropped:
+		t.Fatal("the gateway lost its link to cmux while polling")
+	default:
+	}
+	if !h.hub.Upstream(false).RPCConnected {
+		t.Fatal("upstream is not connected at the end")
+	}
+}

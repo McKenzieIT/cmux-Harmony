@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/McKenzieIT/cmux-Harmony/gateway/internal/web"
 )
 
 // Server exposes the relay over HTTP + WebSocket on the LAN.
@@ -38,11 +40,13 @@ func NewServer(log *slog.Logger, hub *Hub, token, version string) *Server {
 	}
 }
 
-// Handler returns the HTTP routes: GET /healthz (unauthenticated) and GET /ws.
+// Handler returns the HTTP routes: GET / (browser client), GET /healthz
+// (unauthenticated) and GET /ws.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("GET /ws", s.websocket)
+	mux.Handle("GET /", web.Handler())
 	mux.HandleFunc("/", http.NotFound)
 	return mux
 }
@@ -56,15 +60,20 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-// bearerToken extracts the token from "Authorization: Bearer …" or the
-// X-Cmux-Harmony-Token header.
+// bearerToken extracts the token from "Authorization: Bearer …", the
+// X-Cmux-Harmony-Token header, or the "token" query parameter. Browsers
+// cannot set headers on a WebSocket handshake, so the web client uses the
+// query form; on the LAN the token is visible to sniffers either way.
 func bearerToken(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); h != "" {
 		if scheme, rest, ok := strings.Cut(h, " "); ok && strings.EqualFold(scheme, "Bearer") {
 			return strings.TrimSpace(rest)
 		}
 	}
-	return strings.TrimSpace(r.Header.Get("X-Cmux-Harmony-Token"))
+	if tok := r.Header.Get("X-Cmux-Harmony-Token"); tok != "" {
+		return strings.TrimSpace(tok)
+	}
+	return r.URL.Query().Get("token")
 }
 
 // tokenEqual compares tokens in constant time regardless of length.

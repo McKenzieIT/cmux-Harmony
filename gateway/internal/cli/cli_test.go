@@ -77,7 +77,7 @@ func TestPairJSON(t *testing.T) {
 func TestPairHumanReadable(t *testing.T) {
 	t.Setenv(config.EnvConfigDir, t.TempDir())
 	code, out, _ := run(t, "dev", "pair", "--advertise-host", "10.1.1.1")
-	if code != 0 || !strings.Contains(out, "scan this code") || !strings.Contains(out, "10.1.1.1:9477") {
+	if code != 0 || !strings.Contains(out, "Scan this code") || !strings.Contains(out, "10.1.1.1:9477") {
 		t.Fatalf("pair = %d %q", code, out)
 	}
 }

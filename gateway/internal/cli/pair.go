@@ -11,6 +11,7 @@ import (
 )
 
 type pairOutput struct {
+	WebURL       string   `json:"web_url"`
 	URI          string   `json:"uri"`
 	WebSocketURL string   `json:"ws_url"`
 	Host         string   `json:"host"`
@@ -52,6 +53,7 @@ func (e *env) pairCmd(args []string) error {
 
 	if *asJSON {
 		return json.NewEncoder(e.stdout).Encode(pairOutput{
+			WebURL:       info.WebURL(),
 			URI:          info.URI(),
 			WebSocketURL: info.WebSocketURL(),
 			Host:         info.Host,
@@ -69,14 +71,16 @@ func (e *env) pairCmd(args []string) error {
 
 func (e *env) printPairing(info pairing.Info, hosts []string) {
 	fmt.Fprintln(e.stdout)
-	fmt.Fprintln(e.stdout, "Open cmux Harmony on your phone and scan this code:")
+	fmt.Fprintln(e.stdout, "Scan this code with any phone camera to open the web client,")
+	fmt.Fprintln(e.stdout, "or with the cmux Harmony app:")
 	fmt.Fprintln(e.stdout)
 	if qr, err := info.QR(); err == nil {
 		fmt.Fprintln(e.stdout, qr)
 	} else {
 		fmt.Fprintln(e.stdout, "  (cannot render the QR code:", err, ")")
 	}
-	fmt.Fprintf(e.stdout, "  Pairing link   %s\n", info.URI())
+	fmt.Fprintf(e.stdout, "  Web address    %s\n", info.WebURL())
+	fmt.Fprintf(e.stdout, "  App link       %s\n", info.URI())
 	fmt.Fprintf(e.stdout, "  Manual entry   %s:%d\n", info.Host, info.Port)
 	fmt.Fprintf(e.stdout, "                 token %s\n", info.Token)
 	if len(hosts) > 1 {

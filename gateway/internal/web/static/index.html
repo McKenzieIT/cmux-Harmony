@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0F1217">
+  <meta name="color-scheme" content="dark light">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="format-detection" content="telephone=no">
+  <title>cmux Harmony</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <button id="nav-back" class="icon-btn hidden" aria-label="返回">‹</button>
+      <div class="status">
+        <span id="status-dot" class="dot"></span>
+        <span id="status-text" class="status-text">未连接</span>
+        <span id="host-name" class="host-name"></span>
+      </div>
+      <button id="nav-refresh" class="icon-btn hidden" aria-label="刷新">⟳</button>
+      <button id="nav-feed" class="chip-btn hidden">审批<span id="feed-badge" class="badge hidden">0</span></button>
+    </header>
+    <div id="banner" class="banner hidden"></div>
+
+    <main class="content">
+      <section id="screen-pair" class="screen">
+        <div class="pair-box">
+          <h1>连接你的 Mac</h1>
+          <p>在 Mac 上运行 <code>cmux-harmony-gateway run</code>，用手机相机扫它显示的二维码，就会直接打开这里。也可以在下面手动输入令牌。</p>
+          <label class="field" for="pair-token">令牌</label>
+          <input id="pair-token" class="input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="网关显示的 token">
+          <p id="pair-error" class="error hidden"></p>
+          <button id="pair-save" class="btn primary">保存并连接</button>
+        </div>
+      </section>
+
+      <section id="screen-list" class="screen hidden">
+        <div id="ws-empty" class="empty hidden">还没有工作区</div>
+        <div id="workspace-list" class="ws-list"></div>
+        <button id="unpair" class="btn subtle">取消配对</button>
+      </section>
+
+      <section id="screen-terminal" class="screen terminal hidden">
+        <div class="term-toolbar">
+          <select id="term-select" class="select hidden" aria-label="切换终端"></select>
+          <span class="spacer"></span>
+          <button id="font-minus" class="btn small icon" aria-label="减小字号">A−</button>
+          <button id="font-plus" class="btn small icon" aria-label="增大字号">A+</button>
+          <label class="switch"><input id="fit-toggle" type="checkbox" checked><span>适应宽度</span></label>
+        </div>
+        <div id="term-scroll" class="term-scroll">
+          <canvas id="term-canvas"></canvas>
+          <div id="term-overlay" class="term-overlay">正在加载终端…</div>
+        </div>
+        <div id="keybar" class="keybar"></div>
+        <div class="inputrow">
+          <input id="term-input" class="input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="输入要发送的内容" enterkeyhint="send">
+          <button id="btn-send" class="btn primary">发送</button>
+          <button id="btn-paste" class="btn">仅粘贴</button>
+        </div>
+      </section>
+
+      <section id="screen-feed" class="screen hidden">
+        <div id="feed-empty" class="empty hidden">没有待处理的请求</div>
+        <div id="feed-list" class="feed-list"></div>
+      </section>
+    </main>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+  <script src="proto.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1270 @@
+/*
+ * cmux Harmony web client: screens, connection and input. Protocol and terminal
+ * logic live in proto.js (unit-tested); this file only wires them to the DOM.
+ */
+(function () {
+  'use strict';
+
+  const P = window.CmxProto;
+
+  const LS = {
+    token: 'cmuxHarmony.token',
+    name: 'cmuxHarmony.name',
+    fit: 'cmuxHarmony.fit',
+    font: 'cmuxHarmony.fontSize'
+  };
+  const WS_IDLE_MS = 10000;
+  const FEED_POLL_MS = 1500;
+  const RECONNECT_MIN_MS = 1000;
+  const RECONNECT_MAX_MS = 15000;
+  const REQUEST_TIMEOUT_MS = 20000;
+  const TOAST_MS = 2500;
+  const FALLBACK_BG = '#1E1E1E';
+  const FALLBACK_FG = '#D4D4D4';
+  const FONT_FAMILY = 'ui-monospace, Menlo, Consolas, "Courier New", monospace';
+  const MIN_FONT = 8;
+  const MAX_FONT = 30;
+  // Terminal cells are about twice as tall as they are wide.
+  const CELL_ASPECT = 2.1;
+  // Below this cell width the text is too small to read on a phone.
+  const MIN_FIT_CELL = 5;
+  const CAP_SCREEN_ANCHOR = 'terminal.render_grid.screen_anchor.v1';
+  const MINUTE = 60;
+  const HOUR = 60 * MINUTE;
+  const DAY = 24 * HOUR;
+
+  // Soft keyboards cannot produce these, so they live on a key bar.
+  const KEYS = [
+    { label: 'Esc', seq: '\u001b' },
+    { label: 'Ctrl-C', seq: '\u0003' },
+    { label: 'Tab', seq: '\t' },
+    { label: '↑', seq: '\u001b[A' },
+    { label: '↓', seq: '\u001b[B' },
+    { label: '←', seq: '\u001b[D' },
+    { label: '→', seq: '\u001b[C' },
+    { label: 'Enter', seq: '\r' }
+  ];
+
+  const TEXT = {
+    connecting: '连接中…',
+    connected: '已连接',
+    disconnected: '未连接，正在重试',
+    offline: '未连接',
+    upstreamDown: '已连上网关，但 Mac 上的 cmux 没有响应。请确认 cmux 正在运行。',
+    refused: 'cmux 拒绝了网关。请打开 cmux 设置 → Automation，把 Socket control mode 改为 Automation mode。',
+    noTerminal: '这个工作区没有终端',
+    noSurface: '这个工作区没有可显示的终端',
+    waiting: '等待连接…',
+    loading: '正在加载终端…',
+    invalidToken: '令牌至少需要 16 个字符',
+    unpair: '取消配对？将清除保存的令牌并断开连接。',
+    pinned: '置顶',
+    openTerminal: '查看终端',
+    expand: '展开',
+    collapse: '收起',
+    submit: '提交',
+    justNow: '刚刚',
+    minutesAgo: '分钟前',
+    hoursAgo: '小时前',
+    daysAgo: '天前',
+    inactive: '不活跃',
+    kinds: { permissionRequest: '权限请求', question: '提问', exitPlan: '退出计划模式' },
+    modes: {
+      once: '允许一次', always: '始终允许', all: '全部允许', deny: '拒绝',
+      ultraplan: 'Ultra plan', bypassPermissions: '跳过权限', autoAccept: '自动接受', manual: '手动确认'
+    }
+  };
+
+  // ---------------------------------------------------------------- helpers
+
+  const $ = function (id) {
+    return document.getElementById(id);
+  };
+
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) {
+      node.className = cls;
+    }
+    if (text !== undefined) {
+      node.textContent = text;
+    }
+    return node;
+  }
+
+  function lsGet(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function lsSet(key, value) {
+    try {
+      localStorage.setItem(key, value);
+    } catch (e) {
+      // Private mode or a full quota: pairing simply will not persist.
+    }
+  }
+
+  function relativeTime(epochSeconds) {
+    if (!(epochSeconds > 0)) {
+      return TEXT.inactive;
+    }
+    const diff = Math.max(0, Math.floor(Date.now() / 1000) - epochSeconds);
+    if (diff < MINUTE) {
+      return TEXT.justNow;
+    }
+    if (diff < HOUR) {
+      return Math.floor(diff / MINUTE) + ' ' + TEXT.minutesAgo;
+    }
+    if (diff < DAY) {
+      return Math.floor(diff / HOUR) + ' ' + TEXT.hoursAgo;
+    }
+    return Math.floor(diff / DAY) + ' ' + TEXT.daysAgo;
+  }
+
+  function truncate(text, max) {
+    return text.length <= max ? text : text.substring(0, max - 1) + '…';
+  }
+
+  let toastTimer = -1;
+
+  function toast(message) {
+    const node = $('toast');
+    node.textContent = message;
+    node.classList.remove('hidden');
+    if (toastTimer !== -1) {
+      clearTimeout(toastTimer);
+    }
+    toastTimer = setTimeout(() => {
+      node.classList.add('hidden');
+      toastTimer = -1;
+    }, TOAST_MS);
+  }
+
+  // ---------------------------------------------------------------- state
+
+  const state = {
+    token: lsGet(LS.token) || '',
+    name: lsGet(LS.name) || '',
+    connState: 'disconnected',
+    upstream: { rpcConnected: false, eventsConnected: false, refused: false, hint: '', hostStatus: null },
+    host: null,
+    workspaces: [],
+    feed: [],
+    screen: 'pair',
+    opened: { workspaceId: '', surfaceId: '', title: '' },
+    fitWidth: lsGet(LS.fit) !== '0',
+    fontSize: parseInt(lsGet(LS.font) || '13', 10) || 13,
+    selected: new Map(), // feed item id -> Set of option ids
+    expanded: new Set() // feed item ids whose tool input is shown in full
+  };
+
+  function ready() {
+    return state.connState === 'connected' && state.upstream.rpcConnected;
+  }
+
+  function screenAnchor() {
+    const host = state.host;
+    return host !== null && host.capabilities.indexOf(CAP_SCREEN_ANCHOR) >= 0;
+  }
+
+  function currentWorkspace() {
+    return state.workspaces.find((ws) => ws.id === state.opened.workspaceId) || null;
+  }
+
+  // ---------------------------------------------------------------- connection
+  // One WebSocket to the gateway. Requests are JSON frames multiplexed by
+  // numeric id; events and gateway notifications arrive as frames with "type".
+
+  const conn = {
+    ws: null,
+    nextId: 1,
+    pending: new Map(),
+    state: 'disconnected',
+    detail: '',
+    wantConnected: false,
+    reconnectTimer: -1,
+    reconnectDelay: RECONNECT_MIN_MS,
+    // Bumped on every open/close so callbacks from an old socket are ignored.
+    session: 0,
+    lastError: '',
+    onState: null,
+    onUpstream: null,
+    onEvent: null,
+
+    connect() {
+      this.wantConnected = true;
+      clearTimeout(this.reconnectTimer);
+      if (this.state !== 'disconnected') {
+        return;
+      }
+      this.open();
+    },
+
+    disconnect() {
+      this.wantConnected = false;
+      clearTimeout(this.reconnectTimer);
+      this.session++;
+      if (this.ws !== null) {
+        const ws = this.ws;
+        this.ws = null;
+        try {
+          ws.close();
+        } catch (e) {
+          // already closed
+        }
+      }
+      this.failAll('gateway_upstream_down', 'disconnected');
+      this.setState('disconnected', '');
+    },
+
+    open() {
+      this.session++;
+      const session = this.session;
+      this.setState('connecting', '');
+      const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      let ws;
+      try {
+        // Browsers cannot set headers on a WebSocket handshake.
+        ws = new WebSocket(scheme + '//' + location.host + '/ws?token=' + encodeURIComponent(state.token));
+      } catch (e) {
+        this.scheduleReconnect();
+        return;
+      }
+      this.ws = ws;
+      ws.onopen = () => {
+        if (session !== this.session) {
+          return;
+        }
+        this.reconnectDelay = RECONNECT_MIN_MS;
+        this.setState('connected', '');
+      };
+      ws.onmessage = (ev) => {
+        if (session !== this.session) {
+          return;
+        }
+        handleFrame(String(ev.data));
+      };
+      ws.onclose = (ev) => {
+        if (session !== this.session) {
+          return;
+        }
+        this.handleClosed('closed (' + ev.code + ')');
+      };
+      ws.onerror = () => {
+        if (session !== this.session) {
+          return;
+        }
+        this.lastError = 'websocket error';
+      };
+    },
+
+    handleClosed(reason) {
+      this.ws = null;
+      if (this.state === 'disconnected') {
+        return;
+      }
+      this.failAll('gateway_upstream_down', 'connection to the gateway lost');
+      this.setState('disconnected', reason || this.lastError);
+      if (this.wantConnected) {
+        this.scheduleReconnect();
+      }
+    },
+
+    scheduleReconnect() {
+      clearTimeout(this.reconnectTimer);
+      const delay = this.reconnectDelay;
+      this.reconnectDelay = Math.min(RECONNECT_MAX_MS, this.reconnectDelay * 2);
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = -1;
+        if (this.wantConnected) {
+          this.open();
+        }
+      }, delay);
+    },
+
+    setState(st, detail) {
+      this.state = st;
+      this.detail = detail;
+      if (this.onState !== null) {
+        this.onState(st);
+      }
+    },
+
+    failAll(code, message) {
+      if (this.pending.size === 0) {
+        return;
+      }
+      const calls = Array.from(this.pending.values());
+      this.pending.clear();
+      for (const call of calls) {
+        clearTimeout(call.timer);
+        call.resolve({ ok: false, result: null, error: { code: code, message: message } });
+      }
+    },
+
+    request(method, params) {
+      return new Promise((resolve) => {
+        const ws = this.ws;
+        if (ws === null || this.state !== 'connected') {
+          resolve({ ok: false, result: null, error: { code: 'gateway_upstream_down', message: 'not connected to the gateway' } });
+          return;
+        }
+        const id = this.nextId++;
+        const call = { resolve: resolve, method: method, timer: -1 };
+        call.timer = setTimeout(() => {
+          if (this.pending.has(id)) {
+            this.pending.delete(id);
+            resolve({ ok: false, result: null, error: { code: 'gateway_timeout', message: method + ' timed out' } });
+          }
+        }, REQUEST_TIMEOUT_MS);
+        this.pending.set(id, call);
+        try {
+          ws.send(JSON.stringify({ id: id, method: method, params: params === undefined ? null : params }));
+        } catch (e) {
+          const pending = this.pending.get(id);
+          if (pending !== undefined) {
+            this.pending.delete(id);
+            clearTimeout(pending.timer);
+            pending.resolve({ ok: false, result: null, error: { code: 'gateway_send_failed', message: String(e) } });
+          }
+        }
+      });
+    }
+  };
+
+  function handleFrame(text) {
+    if (text.length === 0) {
+      return;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch (e) {
+      return;
+    }
+    const rec = P.asObject(parsed);
+    if (rec === null) {
+      return;
+    }
+    if (typeof rec.type === 'string') {
+      if (rec.type === 'gateway') {
+        const g = P.decodeGateway(rec);
+        if (g !== null && conn.onUpstream !== null) {
+          conn.onUpstream(g.upstream);
+        }
+      } else if (rec.type === 'event') {
+        const ev = P.decodeEvent(rec);
+        if (ev !== null && conn.onEvent !== null) {
+          conn.onEvent(ev);
+        }
+      }
+      return;
+    }
+    if (typeof rec.id !== 'number') {
+      return;
+    }
+    const call = conn.pending.get(rec.id);
+    if (call === undefined) {
+      return;
+    }
+    conn.pending.delete(rec.id);
+    clearTimeout(call.timer);
+    if (rec.ok === true) {
+      const result = rec.result === undefined ? null : rec.result;
+      call.resolve({ ok: true, result: result, error: null });
+    } else {
+      const err = P.asObject(rec.error) || {};
+      call.resolve({
+        ok: false,
+        result: null,
+        error: { code: typeof err.code === 'string' ? err.code : 'unknown', message: typeof err.message === 'string' ? err.message : '' }
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------- pollers
+  // cmux's local socket pushes neither terminal content nor new feed items,
+  // so everything is polled; events from the stream only trigger earlier polls.
+
+  const workspacePoller = new P.PeriodicPoller(async () => {
+    await refreshWorkspaces();
+    return WS_IDLE_MS;
+  });
+  const feedPoller = new P.PeriodicPoller(async () => {
+    await refreshFeed();
+    return FEED_POLL_MS;
+  });
+
+  const term = {
+    model: new P.GridModel(),
+    poller: null,
+    unchanged: 0,
+    cellW: 8,
+    cellH: 17,
+    loading: true,
+    status: ''
+  };
+  term.poller = new P.PeriodicPoller(pollTerminal);
+
+  async function refreshAll() {
+    await refreshWorkspaces();
+    await refreshFeed();
+  }
+
+  async function refreshWorkspaces() {
+    if (!ready()) {
+      return;
+    }
+    const res = await conn.request('mobile.workspace.list', null);
+    if (res.ok) {
+      const list = P.decodeWorkspaceList(res.result);
+      state.workspaces = list.workspaces;
+      if (list.hostStatus !== null) {
+        state.host = list.hostStatus;
+      }
+      renderScreen();
+    }
+  }
+
+  async function refreshFeed() {
+    if (!ready()) {
+      return;
+    }
+    const res = await conn.request('feed.list', { pending_only: true });
+    if (res.ok) {
+      state.feed = P.decodeFeedList(res.result);
+      renderHeader();
+      if (state.screen === 'feed') {
+        renderFeed();
+      }
+    } else if (res.error && res.error.code === 'method_not_found') {
+      state.feed = [];
+    }
+  }
+
+  async function pollTerminal() {
+    const surfaceId = state.opened.surfaceId;
+    if (!surfaceId) {
+      term.status = TEXT.noSurface;
+      term.loading = false;
+      renderTerminalOverlay();
+      return 1000;
+    }
+    if (!ready()) {
+      term.status = TEXT.waiting;
+      term.loading = false;
+      renderTerminalOverlay();
+      return 1000;
+    }
+    const started = Date.now();
+    const res = await conn.request('mobile.terminal.replay', {
+      surface_id: surfaceId,
+      anchor: screenAnchor() ? 'screen' : 'viewport'
+    });
+    if (!res.ok) {
+      term.status = P.describeError(res);
+      term.loading = false;
+      renderTerminalOverlay();
+      return 2000;
+    }
+    const grid = P.decodeReplay(res.result);
+    if (grid === null) {
+      term.status = 'unexpected replay payload';
+      term.loading = false;
+      renderTerminalOverlay();
+      return 2000;
+    }
+    const result = term.model.apply(grid);
+    let delay = 600;
+    if (result === P.ApplyResult.CHANGED) {
+      term.unchanged = 0;
+      delay = 350;
+    } else {
+      // Nothing new: ease off, but never slower than ~2.5 s so input still feels live.
+      term.unchanged++;
+      delay = term.unchanged < 4 ? 700 : (term.unchanged < 12 ? 1500 : 2500);
+    }
+    const first = term.loading;
+    term.loading = false;
+    term.status = '';
+    if (first) {
+      relayoutTerminal();
+      $('term-scroll').scrollTop = $('term-scroll').scrollHeight;
+    } else {
+      drawTerminal();
+    }
+    renderTerminalOverlay();
+    return Math.max(50, delay - (Date.now() - started));
+  }
+
+  // ---------------------------------------------------------------- terminal rendering
+
+  const canvas = $('term-canvas');
+  const ctx = canvas.getContext('2d');
+
+  function fontPx() {
+    return Math.max(4, Math.round(state.fitWidth ? term.cellH * 0.72 : state.fontSize));
+  }
+
+  function fontFor(style, px) {
+    return (style.italic ? 'italic ' : '') + (style.bold ? 'bold ' : '') + px + 'px ' + FONT_FAMILY;
+  }
+
+  let fitHintShown = false;
+
+  function relayoutTerminal() {
+    const model = term.model;
+    if (model.columns <= 0 || model.rows <= 0) {
+      return;
+    }
+    const viewW = $('term-scroll').clientWidth || 360;
+    if (state.fitWidth && Math.floor(viewW / model.columns) < MIN_FIT_CELL) {
+      // Too many columns to stay legible: switch to a fixed font size and pan.
+      state.fitWidth = false;
+      $('fit-toggle').checked = false;
+      lsSet(LS.fit, '0');
+      if (!fitHintShown) {
+        fitHintShown = true;
+        toast('终端有 ' + model.columns + ' 列，适应宽度会太小，已改用固定字号，可以左右滑动查看');
+      }
+    }
+    let cw = 8;
+    let ch = 17;
+    if (state.fitWidth) {
+      ch = Math.max(5, Math.round(cw * CELL_ASPECT));
+    } else {
+      ctx.font = state.fontSize + 'px ' + FONT_FAMILY;
+      cw = Math.max(4, Math.ceil(ctx.measureText('M').width));
+      ch = Math.round(state.fontSize * 1.35);
+    }
+    term.cellW = cw;
+    term.cellH = ch;
+    const dpr = window.devicePixelRatio || 1;
+    const w = cw * model.columns;
+    const h = ch * model.rows;
+    canvas.style.width = w + 'px';
+    canvas.style.height = h + 'px';
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    drawTerminal();
+  }
+
+  // Every grapheme cluster is drawn at its own cell column, with maxWidth
+  // squeezing wide glyphs into their cells, so alignment never depends on the font.
+  function drawTerminal() {
+    const model = term.model;
+    const cw = term.cellW;
+    const ch = term.cellH;
+    const dpr = window.devicePixelRatio || 1;
+    // The backing store must match the CSS size times the current pixel ratio;
+    // browsers can change the ratio (zoom, moving between screens), which
+    // would otherwise stretch and clip the picture.
+    const wantW = Math.round(cw * Math.max(model.columns, 1) * dpr);
+    const wantH = Math.round(ch * Math.max(model.rows, 1) * dpr);
+    if (canvas.width !== wantW || canvas.height !== wantH) {
+      canvas.width = wantW;
+      canvas.height = wantH;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const bg = model.background || FALLBACK_BG;
+    const fgDefault = model.foreground || FALLBACK_FG;
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    if (model.columns <= 0 || model.rows <= 0) {
+      return;
+    }
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    const px = fontPx();
+    for (let row = 0; row < model.rows; row++) {
+      const spans = model.spansForRow(row);
+      if (spans.length === 0) {
+        continue;
+      }
+      const top = row * ch;
+      const mid = top + ch / 2;
+      for (const span of spans) {
+        if (span.text.length === 0) {
+          continue;
+        }
+        const clusters = P.layoutSpan(span.text, span.column);
+        if (clusters.length === 0) {
+          continue;
+        }
+        let endCol = span.column;
+        for (const c of clusters) {
+          endCol = Math.max(endCol, c.column + c.width);
+        }
+        const x0 = span.column * cw;
+        const wSpan = (endCol - span.column) * cw;
+        const style = model.styleFor(span.styleId);
+        let fg = style.foreground || fgDefault;
+        let bgSpan = style.background || bg;
+        if (style.inverse) {
+          const swap = fg;
+          fg = bgSpan;
+          bgSpan = swap;
+        }
+        if (bgSpan !== bg) {
+          ctx.fillStyle = bgSpan;
+          ctx.fillRect(x0, top, wSpan, ch);
+        }
+        if (!style.invisible) {
+          ctx.font = fontFor(style, px);
+          ctx.fillStyle = fg;
+          ctx.globalAlpha = style.faint ? 0.55 : 1;
+          for (const c of clusters) {
+            ctx.fillText(c.text, c.column * cw, mid, c.width * cw);
+          }
+          ctx.globalAlpha = 1;
+        }
+        if (style.underline || style.strikethrough) {
+          ctx.strokeStyle = fg;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          if (style.underline) {
+            ctx.moveTo(x0, top + ch - 1);
+            ctx.lineTo(x0 + wSpan, top + ch - 1);
+          }
+          if (style.strikethrough) {
+            ctx.moveTo(x0, mid);
+            ctx.lineTo(x0 + wSpan, mid);
+          }
+          ctx.stroke();
+        }
+      }
+    }
+    const cur = model.cursor;
+    if (cur !== null && cur.visible) {
+      ctx.fillStyle = fgDefault;
+      ctx.globalAlpha = 0.45;
+      ctx.fillRect(cur.column * cw, cur.row * ch, cw, ch);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function renderTerminalOverlay() {
+    const node = $('term-overlay');
+    if (term.loading) {
+      node.textContent = TEXT.loading;
+      node.classList.remove('hidden');
+    } else if (term.status !== '') {
+      node.textContent = term.status;
+      node.classList.remove('hidden');
+    } else {
+      node.classList.add('hidden');
+    }
+  }
+
+  function resetTerminal() {
+    term.model = new P.GridModel();
+    term.unchanged = 0;
+    term.loading = true;
+    term.status = '';
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    renderTerminalOverlay();
+  }
+
+  function stepFont(delta) {
+    if (state.fitWidth) {
+      // Leaving fit mode starts from the size that was on screen.
+      state.fontSize = Math.max(MIN_FONT, Math.min(MAX_FONT, fontPx()));
+    }
+    state.fitWidth = false;
+    $('fit-toggle').checked = false;
+    state.fontSize = Math.max(MIN_FONT, Math.min(MAX_FONT, state.fontSize + delta));
+    lsSet(LS.font, String(state.fontSize));
+    lsSet(LS.fit, '0');
+    relayoutTerminal();
+  }
+
+  // ---------------------------------------------------------------- rendering
+
+  function render() {
+    renderHeader();
+    renderBanner();
+    renderScreen();
+  }
+
+  function renderHeader() {
+    const dot = $('status-dot');
+    const label = $('status-text');
+    dot.className = 'dot';
+    if (state.token === '') {
+      label.textContent = TEXT.offline;
+    } else if (state.connState === 'connected') {
+      if (state.upstream.rpcConnected) {
+        dot.classList.add('ok');
+        label.textContent = TEXT.connected;
+      } else {
+        dot.classList.add('warn');
+        label.textContent = TEXT.connecting;
+      }
+    } else if (state.connState === 'connecting') {
+      dot.classList.add('warn');
+      label.textContent = TEXT.connecting;
+    } else {
+      label.textContent = TEXT.disconnected;
+    }
+    let name = state.name;
+    if (name === '' && state.host !== null) {
+      name = state.host.macDisplayName;
+    }
+    $('host-name').textContent = name;
+
+    const paired = state.token !== '';
+    $('nav-back').classList.toggle('hidden', state.screen !== 'terminal' && state.screen !== 'feed');
+    $('nav-refresh').classList.toggle('hidden', state.screen !== 'list');
+    $('nav-feed').classList.toggle('hidden', !paired || state.screen === 'feed' || state.screen === 'terminal');
+    const badge = $('feed-badge');
+    badge.textContent = state.feed.length > 99 ? '99+' : String(state.feed.length);
+    badge.classList.toggle('hidden', state.feed.length === 0);
+  }
+
+  function renderBanner() {
+    const node = $('banner');
+    const show = state.token !== '' && state.connState === 'connected' && !state.upstream.rpcConnected;
+    node.classList.toggle('hidden', !show);
+    if (show) {
+      node.textContent = state.upstream.refused ? TEXT.refused : TEXT.upstreamDown;
+    }
+  }
+
+  function renderScreen() {
+    if (state.screen === 'list') {
+      renderWorkspaces();
+    } else if (state.screen === 'feed') {
+      renderFeed();
+    } else if (state.screen === 'terminal') {
+      renderTerminalSelect();
+    }
+  }
+
+  function showScreen(name) {
+    state.screen = name;
+    const screens = { pair: 'screen-pair', list: 'screen-list', terminal: 'screen-terminal', feed: 'screen-feed' };
+    for (const key of Object.keys(screens)) {
+      $(screens[key]).classList.toggle('hidden', key !== name);
+    }
+    if (name === 'terminal') {
+      term.poller.start(500);
+      term.poller.kick();
+    } else {
+      term.poller.stop();
+    }
+    render();
+  }
+
+  function renderWorkspaces() {
+    const list = $('workspace-list');
+    list.textContent = '';
+    $('ws-empty').classList.toggle('hidden', state.workspaces.length > 0);
+    for (const ws of state.workspaces) {
+      const row = el('button', 'ws');
+      row.type = 'button';
+      row.dataset.wsId = ws.id;
+      const main = el('div', 'ws-main');
+      const title = el('div', 'ws-title' + (ws.isSelected ? ' selected' : ''));
+      if (ws.isPinned) {
+        title.appendChild(el('span', 'tag', TEXT.pinned));
+      }
+      title.appendChild(document.createTextNode(truncate(ws.title !== '' ? ws.title : ws.currentDirectory, 48)));
+      main.appendChild(title);
+      if (ws.preview !== '') {
+        main.appendChild(el('div', 'ws-preview', ws.preview));
+      }
+      main.appendChild(el('div', 'ws-time', relativeTime(ws.lastActivityAt)));
+      row.appendChild(main);
+      if (ws.unreadCount > 0) {
+        row.appendChild(el('span', 'unread', ws.unreadCount > 99 ? '99+' : String(ws.unreadCount)));
+      }
+      row.appendChild(el('span', 'chev', '›'));
+      list.appendChild(row);
+    }
+  }
+
+  function renderTerminalSelect() {
+    const ws = currentWorkspace();
+    const select = $('term-select');
+    const several = ws !== null && ws.terminals.length > 1;
+    select.classList.toggle('hidden', !several);
+    select.textContent = '';
+    if (!several) {
+      return;
+    }
+    for (const t of ws.terminals) {
+      const option = el('option', '', t.title !== '' ? t.title : t.surfaceId.substring(0, 8));
+      option.value = t.surfaceId;
+      select.appendChild(option);
+    }
+    select.value = state.opened.surfaceId;
+  }
+
+  function renderFeed() {
+    const list = $('feed-list');
+    list.textContent = '';
+    $('feed-empty').classList.toggle('hidden', state.feed.length > 0);
+    for (const item of state.feed) {
+      list.appendChild(renderCard(item));
+    }
+  }
+
+  function modeButton(label, mode, danger) {
+    const b = el('button', 'btn', label);
+    b.type = 'button';
+    b.dataset.act = 'reply';
+    b.dataset.mode = mode;
+    if (danger) {
+      b.classList.add('danger');
+    }
+    return b;
+  }
+
+  function renderCard(item) {
+    const card = el('article', 'card');
+    card.dataset.itemId = item.id;
+
+    const head = el('div', 'card-head');
+    head.appendChild(el('span', 'kind', TEXT.kinds[item.kind] || item.kind));
+    if (item.workspaceTitle !== '') {
+      head.appendChild(el('span', '', truncate(item.workspaceTitle, 24)));
+    }
+    head.appendChild(el('span', 'spacer'));
+    if (item.surfaceId !== '') {
+      const open = el('button', 'link', TEXT.openTerminal);
+      open.type = 'button';
+      open.dataset.act = 'open';
+      head.appendChild(open);
+    }
+    card.appendChild(head);
+
+    if (item.title !== '') {
+      card.appendChild(el('div', 'card-title', item.title));
+    }
+
+    if (item.kind === P.FEED_KIND.PERMISSION) {
+      if (item.toolName !== '') {
+        card.appendChild(el('div', 'q-head', item.toolName));
+      }
+      if (item.toolInput !== '') {
+        const pre = el('pre', 'tool' + (state.expanded.has(item.id) ? ' open' : ''));
+        pre.textContent = item.toolInput;
+        card.appendChild(pre);
+        const toggle = el('button', 'expand', state.expanded.has(item.id) ? TEXT.collapse : TEXT.expand);
+        toggle.type = 'button';
+        toggle.dataset.act = 'expand';
+        card.appendChild(toggle);
+      }
+      const btns = el('div', 'btns');
+      btns.appendChild(modeButton(TEXT.modes.once, 'once', false));
+      btns.appendChild(modeButton(TEXT.modes.always, 'always', false));
+      btns.appendChild(modeButton(TEXT.modes.all, 'all', false));
+      btns.appendChild(modeButton(TEXT.modes.deny, 'deny', true));
+      card.appendChild(btns);
+    } else if (item.kind === P.FEED_KIND.QUESTION) {
+      const selected = state.selected.get(item.id) || new Set();
+      if (item.questions.length === 0 && item.questionPrompt !== '') {
+        card.appendChild(el('div', 'q-prompt', item.questionPrompt));
+      }
+      for (const q of item.questions) {
+        if (q.header !== '') {
+          card.appendChild(el('div', 'q-head', q.header));
+        }
+        if (q.prompt !== '') {
+          card.appendChild(el('div', 'q-prompt', q.prompt));
+        }
+        for (const o of q.options) {
+          const opt = el('button', 'opt' + (selected.has(o.id) ? ' sel' : ''));
+          opt.type = 'button';
+          opt.dataset.act = 'opt';
+          opt.dataset.opt = o.id;
+          opt.appendChild(el('span', 'mark', q.multiSelect ? (selected.has(o.id) ? '☑' : '☐') : (selected.has(o.id) ? '●' : '○')));
+          const main = el('span', 'opt-main');
+          main.appendChild(el('span', '', o.label));
+          if (o.description !== '') {
+            main.appendChild(el('span', 'opt-desc', o.description));
+          }
+          opt.appendChild(main);
+          card.appendChild(opt);
+        }
+      }
+      const submit = el('button', 'btn primary', TEXT.submit);
+      submit.type = 'button';
+      submit.dataset.act = 'submit';
+      submit.disabled = selected.size === 0;
+      card.appendChild(submit);
+    } else if (item.kind === P.FEED_KIND.EXIT_PLAN) {
+      if (item.planSummary !== '') {
+        card.appendChild(el('div', 'q-prompt', item.planSummary));
+      }
+      const btns = el('div', 'btns');
+      btns.appendChild(modeButton(TEXT.modes.ultraplan, 'ultraplan', false));
+      btns.appendChild(modeButton(TEXT.modes.bypassPermissions, 'bypassPermissions', false));
+      btns.appendChild(modeButton(TEXT.modes.autoAccept, 'autoAccept', false));
+      btns.appendChild(modeButton(TEXT.modes.manual, 'manual', false));
+      btns.appendChild(modeButton(TEXT.modes.deny, 'deny', true));
+      card.appendChild(btns);
+    }
+    return card;
+  }
+
+  // ---------------------------------------------------------------- navigation
+
+  function openWorkspace(ws) {
+    if (ws.terminals.length === 0) {
+      toast(TEXT.noTerminal);
+      return;
+    }
+    state.opened = {
+      workspaceId: ws.id,
+      surfaceId: ws.terminals[0].surfaceId,
+      title: ws.title
+    };
+    if (!ws.isSelected) {
+      conn.request('workspace.select', { workspace_id: ws.id });
+    }
+    resetTerminal();
+    showScreen('terminal');
+  }
+
+  function openTerminalFor(item) {
+    if (item.surfaceId === '') {
+      return;
+    }
+    const ws = currentWorkspace();
+    state.opened = {
+      workspaceId: item.workspaceId,
+      surfaceId: item.surfaceId,
+      title: item.workspaceTitle
+    };
+    resetTerminal();
+    showScreen('terminal');
+    if (ws === null || ws.id !== item.workspaceId) {
+      workspacePoller.kick();
+    }
+  }
+
+  // ---------------------------------------------------------------- actions
+
+  async function sendText(submit) {
+    const input = $('term-input');
+    const text = input.value;
+    if (text.length === 0 || state.opened.surfaceId === '') {
+      return;
+    }
+    input.value = '';
+    const res = await conn.request('mobile.terminal.paste', {
+      surface_id: state.opened.surfaceId,
+      text: text,
+      submit_key: submit ? 'return' : 'none'
+    });
+    if (res.ok) {
+      term.poller.kick();
+    } else {
+      toast(P.describeError(res));
+    }
+  }
+
+  async function sendKey(seq) {
+    if (state.opened.surfaceId === '') {
+      return;
+    }
+    const res = await conn.request('mobile.terminal.input', {
+      surface_id: state.opened.surfaceId,
+      text: seq
+    });
+    if (res.ok) {
+      term.poller.kick();
+    } else {
+      toast(P.describeError(res));
+    }
+  }
+
+  function dropFeedItem(id) {
+    state.feed = state.feed.filter((item) => item.id !== id);
+    state.selected.delete(id);
+    state.expanded.delete(id);
+    feedPoller.kick();
+    renderHeader();
+    if (state.screen === 'feed') {
+      renderFeed();
+    }
+  }
+
+  /** mode: a permission mode (once/always/all/bypass/deny) or a plan mode for exitPlan. */
+  async function reply(item, mode) {
+    const method = item.kind === P.FEED_KIND.EXIT_PLAN ? 'feed.exit_plan.reply' : 'feed.permission.reply';
+    const params = item.kind === P.FEED_KIND.EXIT_PLAN
+      ? { request_id: item.requestId, mode: mode, feedback: '' }
+      : { request_id: item.requestId, mode: mode };
+    const res = await conn.request(method, params);
+    if (res.ok) {
+      dropFeedItem(item.id);
+    } else {
+      toast(P.describeError(res));
+    }
+  }
+
+  async function submitQuestion(item) {
+    const selected = state.selected.get(item.id);
+    if (selected === undefined || selected.size === 0) {
+      return;
+    }
+    const res = await conn.request('feed.question.reply', {
+      request_id: item.requestId,
+      selections: Array.from(selected)
+    });
+    if (res.ok) {
+      dropFeedItem(item.id);
+    } else {
+      toast(P.describeError(res));
+    }
+  }
+
+  function onFeedClick(ev) {
+    const target = ev.target.closest('[data-act]');
+    if (target === null) {
+      return;
+    }
+    const card = target.closest('.card');
+    if (card === null) {
+      return;
+    }
+    const item = state.feed.find((it) => it.id === card.dataset.itemId);
+    if (item === undefined) {
+      return;
+    }
+    const act = target.dataset.act;
+    if (act === 'open') {
+      openTerminalFor(item);
+    } else if (act === 'expand') {
+      if (state.expanded.has(item.id)) {
+        state.expanded.delete(item.id);
+      } else {
+        state.expanded.add(item.id);
+      }
+      renderFeed();
+    } else if (act === 'reply') {
+      reply(item, target.dataset.mode);
+    } else if (act === 'opt') {
+      let selected = state.selected.get(item.id);
+      if (selected === undefined) {
+        selected = new Set();
+        state.selected.set(item.id, selected);
+      }
+      const optionId = target.dataset.opt;
+      if (selected.has(optionId)) {
+        selected.delete(optionId);
+      } else {
+        selected.add(optionId);
+      }
+      renderFeed();
+    } else if (act === 'submit') {
+      submitQuestion(item);
+    }
+  }
+
+  // ---------------------------------------------------------------- pairing
+
+  function applyPairingHash() {
+    const pair = P.parseHash(location.hash);
+    if (pair === null) {
+      return;
+    }
+    state.token = pair.token;
+    state.name = pair.name;
+    lsSet(LS.token, pair.token);
+    lsSet(LS.name, pair.name);
+    // Drop the token from the address bar and history.
+    try {
+      history.replaceState(null, '', location.pathname + location.search);
+    } catch (e) {
+      // older browsers
+    }
+  }
+
+  function saveToken() {
+    const token = $('pair-token').value.trim();
+    const err = $('pair-error');
+    if (token.length < 16) {
+      err.textContent = TEXT.invalidToken;
+      err.classList.remove('hidden');
+      return;
+    }
+    err.classList.add('hidden');
+    state.token = token;
+    lsSet(LS.token, token);
+    start();
+  }
+
+  function unpair() {
+    if (!window.confirm(TEXT.unpair)) {
+      return;
+    }
+    conn.disconnect();
+    workspacePoller.stop();
+    feedPoller.stop();
+    lsSet(LS.token, '');
+    lsSet(LS.name, '');
+    state.token = '';
+    state.name = '';
+    state.workspaces = [];
+    state.feed = [];
+    state.host = null;
+    $('pair-token').value = '';
+    showScreen('pair');
+  }
+
+  function start() {
+    showScreen('list');
+    conn.connect();
+  }
+
+  // ---------------------------------------------------------------- wiring
+
+  conn.onState = (st) => {
+    state.connState = st;
+    if (st === 'connected') {
+      workspacePoller.start(WS_IDLE_MS);
+      feedPoller.start(FEED_POLL_MS);
+      refreshAll();
+      if (state.screen === 'terminal') {
+        term.poller.kick();
+      }
+    } else if (st === 'disconnected') {
+      workspacePoller.stop();
+      feedPoller.stop();
+    }
+    render();
+  };
+
+  conn.onUpstream = (up) => {
+    state.upstream = up;
+    if (up.hostStatus !== null) {
+      const host = P.decodeHostStatus(up.hostStatus);
+      if (host !== null) {
+        state.host = host;
+      }
+    }
+    if (up.rpcConnected) {
+      workspacePoller.kick();
+      feedPoller.kick();
+      if (state.screen === 'terminal') {
+        term.poller.kick();
+      }
+    }
+    render();
+  };
+
+  conn.onEvent = (ev) => {
+    // The event stream only signals that something changed; the lists are refetched.
+    if (ev.category !== 'mobile') {
+      workspacePoller.kick();
+    }
+    if (ev.category === 'feed' || ev.category === 'agent' || ev.category === 'notification') {
+      feedPoller.kick();
+    }
+    if (ev.category === 'workspace' || ev.category === 'surface' || ev.name === 'surface.input_sent') {
+      if (state.screen === 'terminal') {
+        term.poller.kick();
+      }
+    }
+  };
+
+  function buildKeyBar() {
+    const bar = $('keybar');
+    for (const k of KEYS) {
+      const b = el('button', 'btn', k.label);
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        sendKey(k.seq);
+      });
+      bar.appendChild(b);
+    }
+  }
+
+  function wire() {
+    $('nav-back').addEventListener('click', () => showScreen('list'));
+    $('nav-refresh').addEventListener('click', () => refreshAll());
+    $('nav-feed').addEventListener('click', () => showScreen('feed'));
+    $('unpair').addEventListener('click', unpair);
+    $('pair-save').addEventListener('click', saveToken);
+    $('pair-token').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        saveToken();
+      }
+    });
+    $('workspace-list').addEventListener('click', (ev) => {
+      const row = ev.target.closest('.ws');
+      if (row === null) {
+        return;
+      }
+      const ws = state.workspaces.find((w) => w.id === row.dataset.wsId);
+      if (ws !== undefined) {
+        openWorkspace(ws);
+      }
+    });
+    $('feed-list').addEventListener('click', onFeedClick);
+    $('btn-send').addEventListener('click', () => sendText(true));
+    $('btn-paste').addEventListener('click', () => sendText(false));
+    $('term-input').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        sendText(true);
+      }
+    });
+    $('font-minus').addEventListener('click', () => stepFont(-1));
+    $('font-plus').addEventListener('click', () => stepFont(1));
+    $('fit-toggle').addEventListener('change', (ev) => {
+      state.fitWidth = ev.target.checked;
+      lsSet(LS.fit, state.fitWidth ? '1' : '0');
+      relayoutTerminal();
+    });
+    $('term-select').addEventListener('change', (ev) => {
+      state.opened.surfaceId = ev.target.value;
+      resetTerminal();
+      term.poller.kick();
+    });
+
+    // Pause networking while the page is hidden; resume when it comes back.
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        conn.disconnect();
+      } else if (state.token !== '') {
+        conn.connect();
+      }
+    });
+    window.addEventListener('pagehide', () => conn.disconnect());
+
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => {
+        if (state.screen === 'terminal' && state.fitWidth && !term.model.isEmpty()) {
+          relayoutTerminal();
+        }
+      }).observe($('term-scroll'));
+    }
+  }
+
+  function init() {
+    buildKeyBar();
+    wire();
+    $('fit-toggle').checked = state.fitWidth;
+    applyPairingHash();
+    if (state.token !== '') {
+      start();
+    } else {
+      showScreen('pair');
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

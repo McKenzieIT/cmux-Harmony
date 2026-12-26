@@ -13,7 +13,7 @@ import (
 	qrcode "github.com/skip2/go-qrcode"
 )
 
-// Scheme is the custom URL scheme handled by the phone app.
+// Scheme is the custom URL scheme handled by the native phone app.
 const Scheme = "cmux-harmony"
 
 // Version is the pairing payload version this gateway emits.
@@ -28,7 +28,17 @@ type Info struct {
 	Name    string `json:"n,omitempty"`
 }
 
-// URI renders the pairing link, e.g. cmux-harmony://pair?v=1&h=...&p=...&t=...
+func (i Info) query() url.Values {
+	q := url.Values{}
+	q.Set("v", strconv.Itoa(i.Version))
+	q.Set("t", i.Token)
+	if i.Name != "" {
+		q.Set("n", i.Name)
+	}
+	return q
+}
+
+// URI renders the native app's pairing link, e.g. cmux-harmony://pair?v=1&h=...&p=...&t=...
 func (i Info) URI() string {
 	q := url.Values{}
 	q.Set("v", strconv.Itoa(i.Version))
@@ -41,30 +51,54 @@ func (i Info) URI() string {
 	return (&url.URL{Scheme: Scheme, Host: "pair", RawQuery: q.Encode()}).String()
 }
 
+// WebURL is the address that opens the browser client. The token travels in
+// the fragment, which browsers never send along with the page request.
+func (i Info) WebURL() string {
+	u := url.URL{Scheme: "http", Host: net.JoinHostPort(i.Host, strconv.Itoa(i.Port)), Path: "/", Fragment: i.query().Encode()}
+	return u.String()
+}
+
 // WebSocketURL returns the relay endpoint the phone connects to.
 func (i Info) WebSocketURL() string {
 	return (&url.URL{Scheme: "ws", Host: net.JoinHostPort(i.Host, strconv.Itoa(i.Port)), Path: "/ws"}).String()
 }
 
-// Parse decodes a pairing link.
+// Parse decodes either pairing link: the native app's cmux-harmony://pair?...
+// or the browser client's http://host:port/#...
 func Parse(s string) (Info, error) {
 	u, err := url.Parse(strings.TrimSpace(s))
 	if err != nil {
 		return Info{}, err
 	}
-	if u.Scheme != Scheme || u.Host != "pair" {
+	var q url.Values
+	var host, portText string
+	switch u.Scheme {
+	case Scheme:
+		if u.Host != "pair" {
+			return Info{}, fmt.Errorf("not a %s pairing link", Scheme)
+		}
+		q = u.Query()
+		host, portText = q.Get("h"), q.Get("p")
+	case "http", "https":
+		host, portText, err = net.SplitHostPort(u.Host)
+		if err != nil {
+			return Info{}, errors.New("web pairing link must include the port")
+		}
+		q, err = url.ParseQuery(u.Fragment)
+		if err != nil {
+			return Info{}, err
+		}
+	default:
 		return Info{}, fmt.Errorf("not a %s pairing link", Scheme)
 	}
-	q := u.Query()
 	v, err := strconv.Atoi(q.Get("v"))
 	if err != nil || v != Version {
 		return Info{}, fmt.Errorf("unsupported pairing version %q", q.Get("v"))
 	}
-	port, err := strconv.Atoi(q.Get("p"))
+	port, err := strconv.Atoi(portText)
 	if err != nil || port < 1 || port > 65535 {
-		return Info{}, fmt.Errorf("invalid port %q", q.Get("p"))
+		return Info{}, fmt.Errorf("invalid port %q", portText)
 	}
-	host := q.Get("h")
 	if host == "" {
 		return Info{}, errors.New("missing host")
 	}
@@ -75,9 +109,10 @@ func Parse(s string) (Info, error) {
 	return Info{Version: Version, Host: host, Port: port, Token: token, Name: q.Get("n")}, nil
 }
 
-// QR renders the pairing link as a compact QR code for terminals.
+// QR renders the web address as a compact QR code for terminals. Any phone
+// camera opens it; the native app accepts the same link.
 func (i Info) QR() (string, error) {
-	q, err := qrcode.New(i.URI(), qrcode.Medium)
+	q, err := qrcode.New(i.WebURL(), qrcode.Medium)
 	if err != nil {
 		return "", err
 	}
