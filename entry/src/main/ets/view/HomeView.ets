@@ -50,7 +50,7 @@ export struct HomeView {
   }
 
   private confirmUnpair(): void {
-    AlertDialog.show({
+    this.getUIContext().showAlertDialog({
       title: RES.string('home_unpair_title'),
       message: RES.string('home_unpair_message'),
       autoCancel: true,
@@ -143,7 +143,7 @@ export struct HomeView {
           .padding(12)
           .alignSelf(ItemAlign.Stretch)
       }
-      Refresh({ refreshing: this.refreshing }) {
+      Refresh({ refreshing: this.refreshing!! }) {
         if (this.store.workspaces.length === 0) {
           Column() {
             Text($r('app.string.home_empty'))

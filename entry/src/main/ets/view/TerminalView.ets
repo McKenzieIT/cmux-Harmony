@@ -314,7 +314,7 @@ export struct TerminalView {
         action: (): void => this.switchSurface(t.surfaceId)
       });
     }
-    ActionSheet.show({
+    this.getUIContext().showActionSheet({
       title: RES.string('home_terminal_picker'),
       sheets: sheets,
       confirm: {
@@ -457,7 +457,7 @@ export struct TerminalView {
         .backgroundColor($r('app.color.surface'))
 
         Row({ space: 8 }) {
-          TextInput({ text: !!this.draft, placeholder: $r('app.string.terminal_input_hint') })
+          TextInput({ text: this.draft!!, placeholder: $r('app.string.terminal_input_hint') })
             .layoutWeight(1)
             .height(40)
             .fontSize(14)

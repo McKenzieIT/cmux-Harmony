@@ -200,7 +200,7 @@ export class CmuxConnection {
         }
         this.handleMessage(value);
       });
-      ws.on('close', (err: BusinessError, value: webSocket.WebSocketCloseResult) => {
+      ws.on('close', (err: BusinessError, value: webSocket.CloseResult) => {
         if (session !== this.session) {
           return;
         }
