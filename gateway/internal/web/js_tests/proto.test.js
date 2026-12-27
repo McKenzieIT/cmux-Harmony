@@ -249,3 +249,27 @@ test('tooWideToFit flags terminals that would become unreadable', () => {
   assert.equal(P.tooWideToFit(390, 60), false);
   assert.equal(P.tooWideToFit(844, 100), false);
 });
+
+test('phoneGrid sizes a grid that fills the view at the given font', () => {
+  // 390 px wide, 8 px cells -> 48 columns; 640 px tall, 18 px rows -> 35 rows.
+  assert.deepEqual(P.phoneGrid(390, 640, 13, 7.8), { columns: 48, rows: 35 });
+  // landscape: 844 px wide -> 105 columns, 390 px tall -> 21 rows.
+  assert.deepEqual(P.phoneGrid(844, 390, 13, 7.8), { columns: 105, rows: 21 });
+});
+
+test('phoneGrid stays inside the limits cmux accepts', () => {
+  // A tiny view still gets the smallest grid cmux allows...
+  assert.deepEqual(P.phoneGrid(50, 20, 30, 20), { columns: P.MIN_REPORT_COLUMNS, rows: P.MIN_REPORT_ROWS });
+  assert.equal(P.phoneGrid(100000, 100000, 8, 4).columns, P.MAX_REPORT_COLUMNS);
+  assert.equal(P.phoneGrid(100000, 100000, 8, 4).rows, P.MAX_REPORT_ROWS);
+});
+
+test('clientId is stable per browser and survives storage being blocked', () => {
+  const store = new Map();
+  const storage = { getItem: (k) => store.get(k) || null, setItem: (k, v) => store.set(k, v) };
+  const first = P.clientId(storage);
+  assert.equal(P.clientId(storage), first);
+  assert.match(first, /^web-/);
+  const blocked = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } };
+  assert.equal(P.clientId(blocked), 'web-anonymous');
+});

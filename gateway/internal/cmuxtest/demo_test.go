@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // gridText joins the text of every span in the last replay result.
@@ -158,5 +159,73 @@ func TestDemoLineEditor(t *testing.T) {
 	send(input, "\t")
 	if line, _ := commandLine(t, replay, "surf-api"); line != prompt {
 		t.Fatalf("control keys must not be echoed: %q", line)
+	}
+}
+
+// replayGrid returns the render grid of a terminal. A non-empty report is
+// merged into the replay params as a client's size report.
+func replayGrid(t *testing.T, replay Handler, surface string, report map[string]any) map[string]any {
+	t.Helper()
+	params := map[string]any{"surface_id": surface}
+	for k, v := range report {
+		params[k] = v
+	}
+	encoded, err := json.Marshal(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	replay(Request{Params: encoded},
+		func(ok bool, res any, code, message string) {
+			if !ok {
+				t.Fatalf("replay failed: %s %s", code, message)
+			}
+			result, _ = res.(map[string]any)
+		})
+	grid, _ := result["render_grid"].(map[string]any)
+	return grid
+}
+
+var phoneReport = map[string]any{"client_id": "web-demo", "viewport_columns": 60, "viewport_rows": 30}
+
+// TestDemoSharedSizing checks the demo's take on cmux's shared sizing: a size
+// report re-lays the terminal out at the reported size, out-of-range reports
+// are clamped, and the layout springs back once reports stop.
+func TestDemoSharedSizing(t *testing.T) {
+	d := NewDemo()
+	defer d.Close()
+	replay := d.handlers["mobile.terminal.replay"]
+
+	if cols := replayGrid(t, replay, "surf-api", nil)["columns"]; cols != demoColumns {
+		t.Fatalf("without a report the grid should be %d columns, got %v", demoColumns, cols)
+	}
+
+	// A phone-sized report: the grid shrinks and lines are clipped to its width.
+	grid := replayGrid(t, replay, "surf-docs", phoneReport)
+	if grid["columns"] != 60 || grid["rows"] != 30 {
+		t.Fatalf("report should size the grid 60x30, got %vx%v", grid["columns"], grid["rows"])
+	}
+	spans, _ := grid["row_spans"].([]any)
+	for _, s := range spans {
+		span := s.(map[string]any)
+		if int(span["column"].(int))+demoWidth(span["text"].(string)) > 60 {
+			t.Fatalf("span overflows the reported width: %+v", span)
+		}
+	}
+
+	// Clamped the way cmux does.
+	huge := map[string]any{"client_id": "web-demo", "viewport_columns": 5, "viewport_rows": 999}
+	grid = replayGrid(t, replay, "surf-api", huge)
+	if grid["columns"] != 20 || grid["rows"] != 120 {
+		t.Fatalf("report should be clamped to 20x120, got %vx%v", grid["columns"], grid["rows"])
+	}
+
+	// The layout returns to the Mac's size when reports stop arriving.
+	terminal := d.terminals["surf-api"]
+	d.mu.Lock()
+	terminal.reportedAt = time.Now().Add(-reportTTL - time.Second)
+	d.mu.Unlock()
+	if cols := replayGrid(t, replay, "surf-api", nil)["columns"]; cols != demoColumns {
+		t.Fatalf("after the report expired the grid should be %d columns, got %v", demoColumns, cols)
 	}
 }

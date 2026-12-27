@@ -752,8 +752,41 @@ const WIDE = [
     return { width: Math.max(4, Math.ceil(mWidth)), height: Math.round(fontSize * 1.35) };
   }
 
-  /** True when fitting every column would make the text too small to read. */
-  function tooWideToFit(viewWidth, columns) {
+  // ---------------------------------------------------------------- phone-sized grid
+  // cmux's "shared sizing": while a client reports its own grid size, the
+  // terminal is laid out at that size, so text reflows to the phone's width
+  // instead of being squeezed. cmux clamps reports to these limits.
+  const MIN_REPORT_COLUMNS = 20;
+  const MAX_REPORT_COLUMNS = 300;
+  const MIN_REPORT_ROWS = 5;
+  const MAX_REPORT_ROWS = 120;
+
+  /** The grid to report for a view of viewWidth x viewHeight at fontSize. */
+  function phoneGrid(viewWidth, viewHeight, fontSize, mWidth) {
+    const cellW = Math.max(4, Math.ceil(mWidth));
+    const cellH = Math.max(5, Math.round(fontSize * 1.35));
+    return {
+      columns: Math.min(MAX_REPORT_COLUMNS, Math.max(MIN_REPORT_COLUMNS, Math.floor(viewWidth / cellW))),
+      rows: Math.min(MAX_REPORT_ROWS, Math.max(MIN_REPORT_ROWS, Math.floor(viewHeight / cellH)))
+    };
+  }
+
+  /** A stable client id for this browser, used to address size reports. */
+  function clientId(storage) {
+    const key = 'cmuxHarmony.clientId';
+    try {
+      let id = storage.getItem(key);
+      if (!id) {
+        id = 'web-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+        storage.setItem(key, id);
+      }
+      return id;
+    } catch (e) {
+      return 'web-anonymous';
+    }
+  }
+
+  /** True when fitting every column would make the text too small to read. */  function tooWideToFit(viewWidth, columns) {
     return Math.floor(viewWidth / columns) < MIN_FIT_CELL;
   }
 
@@ -1124,6 +1157,12 @@ const WIDE = [
     PeriodicPoller: PeriodicPoller,
     fitCells: fitCells,
     fixedCells: fixedCells,
+    phoneGrid: phoneGrid,
+    clientId: clientId,
+    MIN_REPORT_COLUMNS: MIN_REPORT_COLUMNS,
+    MAX_REPORT_COLUMNS: MAX_REPORT_COLUMNS,
+    MIN_REPORT_ROWS: MIN_REPORT_ROWS,
+    MAX_REPORT_ROWS: MAX_REPORT_ROWS,
     tooWideToFit: tooWideToFit
   };
   root.CmxProto = api;

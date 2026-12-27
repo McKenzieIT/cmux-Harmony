@@ -49,6 +49,9 @@ type demoTerminal struct {
 	choiceAgain time.Time
 	// cursor is the insertion point inside typed, counted in runes.
 	cursor int
+	// reported is the last size report from a client and when it arrived.
+	reported   viewport
+	reportedAt time.Time
 }
 
 type demoChoice struct {
@@ -139,7 +142,7 @@ func NewDemo() *Demo {
 		},
 	}
 	d.SetHostStatus(`{"mac_display_name":"McKenzie 的 Mac","mac_app_version":"0.65.2.2","terminal_fidelity":"render_grid",
-		"workspace_count":3,"capabilities":["terminal.replay.v1","terminal.render_grid.v1","terminal.render_grid.screen_anchor.v1","feed.v1","events.v1"]}`)
+		"workspace_count":3,"capabilities":["terminal.replay.v1","terminal.render_grid.v1","terminal.render_grid.screen_anchor.v1","terminal.shared_sizing.v1","feed.v1","events.v1"]}`)
 
 	d.On("mobile.workspace.list", func(_ Request, reply ReplyFunc) { reply(true, d.workspaceList(), "", "") })
 	d.On("mobile.terminal.replay", d.replay)
@@ -304,6 +307,113 @@ func (d *Demo) terminal(req Request) *demoTerminal {
 	return d.terminals[p.SurfaceID]
 }
 
+// viewport is the size report a client attaches to replay, the way the real
+// cmux takes part in "shared sizing": while a client reports a smaller grid,
+// the terminal is laid out at that size and text reflows to fit it.
+type viewport struct {
+	ClientID string `json:"client_id"`
+	Columns  int    `json:"viewport_columns"`
+	Rows     int    `json:"viewport_rows"`
+}
+
+// clamp applies cmux's limits on reported sizes (20-300 columns, 5-120 rows).
+func (v viewport) clamp() viewport {
+	v.Columns = min(max(v.Columns, 20), 300)
+	v.Rows = min(max(v.Rows, 5), 120)
+	return v
+}
+
+func (t *demoTerminal) grid(now time.Time, cols, rows int) []any {
+	spans := make([]any, 0, 96)
+	put := func(row int, line demoLine) {
+		if row < 0 || row >= rows {
+			return
+		}
+		// Clip the line to the grid width, as a terminal does.
+		col := 0
+		for _, s := range line {
+			if s.text == "" {
+				continue
+			}
+			width := demoWidth(s.text)
+			if col >= cols {
+				break
+			}
+			if col+width > cols {
+				s.text = demoTruncate(s.text, cols-col)
+			}
+			spans = append(spans, map[string]any{"row": row, "column": col, "style_id": s.style, "text": s.text})
+			col += width
+		}
+	}
+	prompt := t.prompt()
+	row := 0
+	put(row, append(append(demoLine{}, prompt...), demoLine{{"npm test", 0}}...))
+	row++
+	for _, line := range t.body {
+		if row >= rows-4 {
+			break
+		}
+		put(row, line)
+		row++
+	}
+	if t.choice != nil {
+		// A pending multiple-choice prompt; the highlighted option moves
+		// with the arrow keys and Enter confirms it.
+		if row < rows-4 {
+			put(row, demoLine{{t.choice.question, 3}})
+			row++
+		}
+		for i, opt := range t.choice.options {
+			if row >= rows-4 {
+				break
+			}
+			marker, style := "  ", 0
+			if i == t.choice.selected {
+				marker, style = "❯ ", 4
+			}
+			put(row, demoLine{{marker, style}, {fmt.Sprintf("%d. %s", i+1, opt), style}})
+			row++
+		}
+	}
+	for _, line := range t.history {
+		if row >= rows-4 {
+			break
+		}
+		put(row, line)
+		row++
+	}
+	put(rows-3, demoLine{{fmt.Sprintf("⏱ %s   rev %d", now.Format("15:04:05"), 1000+now.Unix()), 2}})
+	put(rows-2, append(append(demoLine{}, prompt...), demoLine{{t.typed, 0}}...))
+	put(rows-1, demoLine{{fmt.Sprintf(" %s ", t.heading), 5}, {fmt.Sprintf("  %d cols × %d rows ", cols, rows), 5}})
+	return spans
+}
+
+// demoTruncate shortens text to at most cols cells, keeping whole characters.
+func demoTruncate(text string, cols int) string {
+	if cols <= 0 {
+		return ""
+	}
+	var b strings.Builder
+	width := 0
+	for _, r := range text {
+		w := 2
+		if r < 0x1100 {
+			w = 1
+		}
+		if width+w > cols {
+			break
+		}
+		b.WriteRune(r)
+		width += w
+	}
+	return b.String()
+}
+
+// reportTTL is how long a size report stays in effect after the client stops
+// refreshing it, matching the real cmux.
+const reportTTL = 5 * time.Second
+
 func (d *Demo) replay(req Request, reply ReplyFunc) {
 	t := d.terminal(req)
 	if t == nil {
@@ -315,13 +425,23 @@ func (d *Demo) replay(req Request, reply ReplyFunc) {
 	if t.choice == nil && !t.choiceAgain.IsZero() && now.After(t.choiceAgain) {
 		t.choice, t.choiceAgain = docsChoice(), time.Time{}
 	}
+	cols, rows := demoColumns, demoRows
+	if p := (struct {
+		viewport
+	}{}); json.Unmarshal(req.Params, &p) == nil && p.ClientID != "" && p.Columns > 0 && p.Rows > 0 {
+		t.reported = p.viewport.clamp()
+		t.reportedAt = now
+	}
+	if !t.reportedAt.IsZero() && now.Sub(t.reportedAt) <= reportTTL {
+		cols, rows = t.reported.Columns, t.reported.Rows
+	}
 	revision := d.baseRevision + now.Unix()
-	spans := t.grid(now)
+	spans := t.grid(now, cols, rows)
 	d.mu.Unlock()
 	grid := map[string]any{
 		"format": "cmux.render-grid.v1", "surface_id": t.surfaceID, "state_seq": revision, "applied_input_sequence": 3,
-		"render_epoch": "demo-epoch", "render_revision": revision, "columns": demoColumns, "rows": demoRows,
-		"cursor": map[string]any{"row": t.cursorRow(), "column": t.cursorColumn(), "visible": true, "style": "block", "blinking": false},
+		"render_epoch": "demo-epoch", "render_revision": revision, "columns": cols, "rows": rows,
+		"cursor": map[string]any{"row": rows - 2, "column": t.cursorColumn(), "visible": true, "style": "block", "blinking": false},
 		"full":   true, "cleared_rows": []int{},
 		"styles":    demoStyleTable(),
 		"row_spans": spans, "active_screen": "primary",
@@ -329,7 +449,7 @@ func (d *Demo) replay(req Request, reply ReplyFunc) {
 		"scrollback_rows": 0, "scrollback_spans": []any{}, "anchor": "screen", "scrolled_rows": 0, "history_rows": 0,
 	}
 	reply(true, map[string]any{
-		"surface_id": t.surfaceID, "render_grid": grid, "seq": revision, "columns": demoColumns, "rows": demoRows,
+		"surface_id": t.surfaceID, "render_grid": grid, "seq": revision, "columns": cols, "rows": rows,
 		"host_elapsed_ms": 1.8, "size_state": map[string]any{"stable": true}, "self_participant_id": "demo",
 	}, "", "")
 }
@@ -452,68 +572,6 @@ func demoWidth(text string) int {
 		}
 	}
 	return w
-}
-
-// grid renders the terminal: a first command, the body, lines produced by
-// input, a clock that changes every second, the prompt line and a status bar.
-// Callers hold d.mu.
-func (t *demoTerminal) grid(now time.Time) []any {
-	spans := make([]any, 0, 96)
-	put := func(row int, line demoLine) {
-		col := 0
-		for _, s := range line {
-			if s.text == "" {
-				continue
-			}
-			spans = append(spans, map[string]any{"row": row, "column": col, "style_id": s.style, "text": s.text})
-			col += demoWidth(s.text)
-		}
-	}
-	prompt := demoLine{{"mcken@studio ", 1}, {t.heading + " ", 4}, {"% ", 2}}
-	row := 0
-	put(row, append(append(demoLine{}, prompt...), demoLine{{"npm test", 0}}...))
-	row++
-	for _, line := range t.body {
-		if row >= demoRows-4 {
-			break
-		}
-		put(row, line)
-		row++
-	}
-	if t.choice != nil {
-		// A pending multiple-choice prompt; the highlighted option moves
-		// with the arrow keys and Enter confirms it.
-		if row < demoRows-4 {
-			put(row, demoLine{{t.choice.question, 3}})
-			row++
-		}
-		for i, opt := range t.choice.options {
-			if row >= demoRows-4 {
-				break
-			}
-			marker, style := "  ", 0
-			if i == t.choice.selected {
-				marker, style = "❯ ", 4
-			}
-			put(row, demoLine{{marker, style}, {fmt.Sprintf("%d. %s", i+1, opt), style}})
-			row++
-		}
-	}
-	for _, line := range t.history {
-		if row >= demoRows-4 {
-			break
-		}
-		put(row, line)
-		row++
-	}
-	put(demoRows-3, demoLine{{fmt.Sprintf("⏱ %s   rev %d", now.Format("15:04:05"), 1000+now.Unix()), 2}})
-	put(demoRows-2, append(append(demoLine{}, prompt...), demoLine{{t.typed, 0}}...))
-	put(demoRows-1, demoLine{{fmt.Sprintf(" %s ", t.heading), 5}, {fmt.Sprintf("  %d cols × %d rows ", demoColumns, demoRows), 5}})
-	return spans
-}
-
-func (t *demoTerminal) cursorRow() int {
-	return demoRows - 2
 }
 
 // cursorColumn is where the terminal cursor is drawn on the command line.

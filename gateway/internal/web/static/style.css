@@ -423,6 +423,23 @@ input {
   gap: 8px;
   padding: 8px 12px;
   flex: none;
+  /* Four controls may not fit a narrow phone: let the bar scroll sideways. */
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.term-toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.term-toolbar > * {
+  flex: none;
+}
+
+.term-toolbar .spacer {
+  flex: 1 0 0;
+  min-width: 0;
 }
 
 .spacer {

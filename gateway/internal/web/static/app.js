@@ -11,7 +11,8 @@
     token: 'cmuxHarmony.token',
     name: 'cmuxHarmony.name',
     fit: 'cmuxHarmony.fit',
-    font: 'cmuxHarmony.fontSize'
+    font: 'cmuxHarmony.fontSize',
+    phone: 'cmuxHarmony.phoneWidth'
   };
   const WS_IDLE_MS = 10000;
   const FEED_POLL_MS = 1500;
@@ -25,6 +26,7 @@
   const MIN_FONT = 8;
   const MAX_FONT = 30;
   const CAP_SCREEN_ANCHOR = 'terminal.render_grid.screen_anchor.v1';
+  const CAP_SHARED_SIZING = 'terminal.shared_sizing.v1';
   const MINUTE = 60;
   const HOUR = 60 * MINUTE;
   const DAY = 24 * HOUR;
@@ -157,6 +159,9 @@
     opened: { workspaceId: '', surfaceId: '', title: '' },
     fitWidth: lsGet(LS.fit) !== '0',
     fontSize: parseInt(lsGet(LS.font) || '13', 10) || 13,
+    // "按手机宽度显示": ask cmux to lay the terminal out at this screen's size.
+    phoneWidth: lsGet(LS.phone) === '1',
+    clientId: P.clientId({ getItem: lsGet, setItem: lsSet }),
     selected: new Map(), // feed item id -> Set of option ids
     expanded: new Set() // feed item ids whose tool input is shown in full
   };
@@ -460,10 +465,17 @@
       return 1000;
     }
     const started = Date.now();
-    const res = await conn.request('mobile.terminal.replay', {
+    const params = {
       surface_id: surfaceId,
       anchor: screenAnchor() ? 'screen' : 'viewport'
-    });
+    };
+    // cmux's shared sizing: a report attached to each replay makes the terminal
+    // take this screen's size while the terminal is open, and gives it back to
+    // the Mac a few seconds after the reports stop (see phoneGrid in proto.js).
+    if (phoneWidthActive()) {
+      Object.assign(params, term.phoneGrid());
+    }
+    const res = await conn.request('mobile.terminal.replay', params);
     if (!res.ok) {
       term.status = P.describeError(res);
       term.loading = false;
@@ -505,6 +517,10 @@
       }
       relayoutTerminal();
       $('term-scroll').scrollTop = $('term-scroll').scrollHeight;
+    } else if (grid.columns !== term.model.columns || grid.rows !== term.model.rows) {
+      // The grid was re-laid out (the Mac resized its window, or phone-width
+      // mode switched on or off): the canvas has to follow.
+      relayoutTerminal();
     } else {
       drawTerminal();
     }
@@ -518,6 +534,11 @@
   const ctx = canvas.getContext('2d');
 
   function fontPx() {
+    // In phone-width mode the grid is drawn at the chosen font size; in
+    // fit-width mode the cells (and so the text) are sized by the view.
+    if (phoneWidthActive()) {
+      return Math.max(4, state.fontSize);
+    }
     return Math.max(4, Math.round(state.fitWidth ? term.cellH * 0.72 : state.fontSize));
   }
 
@@ -527,6 +548,43 @@
 
   let fitHintShown = false;
 
+  /** True when the connected cmux supports laying the terminal out at a client's size. */
+  function sharedSizing() {
+    const host = state.host;
+    return host !== null && host.capabilities.indexOf(CAP_SHARED_SIZING) >= 0;
+  }
+
+  /** True when the terminal is being laid out at this screen's size (cmux shared sizing). */
+  function phoneWidthActive() {
+    return state.phoneWidth && sharedSizing();
+  }
+
+  /**
+   * The size report for phone-width mode: a grid that fills the terminal view
+   * at the current font size. The grid is drawn with the same font (see
+   * relayoutTerminal), so the canvas comes out exactly the view's size.
+   */
+  term.phoneGrid = function () {
+    const view = $('term-scroll');
+    const viewW = view.clientWidth || 360;
+    const viewH = view.clientHeight || 640;
+    const mWidth = measureCell();
+    const grid = P.phoneGrid(viewW, viewH, state.fontSize, mWidth);
+    return {
+      client_id: state.clientId,
+      viewport_columns: grid.columns,
+      viewport_rows: grid.rows,
+      device_kind: 'phone',
+      device_name: 'cmux Harmony (web)'
+    };
+  };
+
+  /** Width of one terminal cell at the user's chosen font size. */
+  function measureCell() {
+    ctx.font = state.fontSize + 'px ' + FONT_FAMILY;
+    return ctx.measureText('M').width;
+  }
+
   function relayoutTerminal() {
     const model = term.model;
     if (model.columns <= 0 || model.rows <= 0) {
@@ -534,11 +592,14 @@
     }
     const viewW = $('term-scroll').clientWidth || 360;
     let cells;
-    if (state.fitWidth) {
+    if (phoneWidthActive()) {
+      // The grid was sized for this screen at this font: draw it at that font
+      // so it fills the view exactly, whatever the fit-width switch says.
+      cells = P.fixedCells(state.fontSize, measureCell());
+    } else if (state.fitWidth) {
       cells = P.fitCells(viewW, model.columns);
     } else {
-      ctx.font = state.fontSize + 'px ' + FONT_FAMILY;
-      cells = P.fixedCells(state.fontSize, ctx.measureText('M').width);
+      cells = P.fixedCells(state.fontSize, measureCell());
     }
     const cw = cells.width;
     const ch = cells.height;
@@ -672,6 +733,15 @@
   }
 
   function stepFont(delta) {
+    if (phoneWidthActive()) {
+      // The grid is re-laid out for the new size, so the terminal stays exactly
+      // as wide as the screen: fewer columns for a bigger font.
+      state.fontSize = Math.max(MIN_FONT, Math.min(MAX_FONT, state.fontSize + delta));
+      lsSet(LS.font, String(state.fontSize));
+      term.loading = true;
+      term.poller.kick();
+      return;
+    }
     if (state.fitWidth) {
       // Leaving fit mode starts from the size that was on screen.
       state.fontSize = Math.max(MIN_FONT, Math.min(MAX_FONT, fontPx()));
@@ -1267,6 +1337,17 @@
       lsSet(LS.fit, state.fitWidth ? '1' : '0');
       relayoutTerminal();
     });
+    $('phone-toggle').addEventListener('change', (ev) => {
+      state.phoneWidth = ev.target.checked;
+      lsSet(LS.phone, state.phoneWidth ? '1' : '0');
+      if (state.phoneWidth && !sharedSizing()) {
+        toast('这个 cmux 不支持按手机宽度显示，需要 0.65 或更新版本');
+      }
+      // The next poll carries (or drops) the size report; cmux re-lays the
+      // terminal out and the reply comes back at the new size.
+      term.loading = true;
+      term.poller.kick();
+    });
     $('term-select').addEventListener('change', (ev) => {
       state.opened.surfaceId = ev.target.value;
       resetTerminal();
@@ -1285,8 +1366,14 @@
 
     if (typeof ResizeObserver !== 'undefined') {
       new ResizeObserver(() => {
-        if (state.screen === 'terminal' && state.fitWidth && !term.model.isEmpty()) {
+        if (state.screen !== 'terminal' || term.model.isEmpty()) {
+          return;
+        }
+        if (state.fitWidth) {
           relayoutTerminal();
+        } else if (state.phoneWidth) {
+          // The view changed shape, so the reported grid should follow it.
+          term.poller.kick();
         }
       }).observe($('term-scroll'));
     }
@@ -1296,6 +1383,7 @@
     buildKeyBar();
     wire();
     $('fit-toggle').checked = state.fitWidth;
+    $('phone-toggle').checked = state.phoneWidth;
     applyPairingHash();
     if (state.token !== '') {
       start();
