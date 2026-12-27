@@ -76,3 +76,87 @@ func TestDemoEscapeCancels(t *testing.T) {
 		t.Fatalf("escape should highlight the cancel option:\n%s", got)
 	}
 }
+
+// commandLine returns the text and cursor column of a terminal's command line.
+func commandLine(t *testing.T, replay Handler, surface string) (string, int) {
+	t.Helper()
+	var result map[string]any
+	replay(Request{Params: json.RawMessage(fmt.Sprintf(`{"surface_id":%q}`, surface))},
+		func(ok bool, res any, code, message string) {
+			if !ok {
+				t.Fatalf("replay failed: %s %s", code, message)
+			}
+			result, _ = res.(map[string]any)
+		})
+	grid, _ := result["render_grid"].(map[string]any)
+	cursor, _ := grid["cursor"].(map[string]any)
+	var line strings.Builder
+	for _, s := range grid["row_spans"].([]any) {
+		span := s.(map[string]any)
+		if span["row"].(int) == demoRows-2 {
+			line.WriteString(span["text"].(string))
+		}
+	}
+	return line.String(), cursor["column"].(int)
+}
+
+// TestDemoLineEditor checks that the demo's command line behaves like a line
+// editor: text is inserted at the cursor, arrow keys move it, backspace and
+// delete remove around it, and Enter runs the line.
+func TestDemoLineEditor(t *testing.T) {
+	d := NewDemo()
+	defer d.Close()
+	input := d.handlers["mobile.terminal.input"]
+	paste := d.handlers["mobile.terminal.paste"]
+	send := func(handler Handler, text string) {
+		params, err := json.Marshal(map[string]string{"surface_id": "surf-api", "text": text, "submit_key": "none"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		handler(Request{Params: params}, func(bool, any, string, string) {})
+	}
+	replay := d.handlers["mobile.terminal.replay"]
+	const prompt = "mcken@studio api-server % "
+
+	send(input, "ab")
+	send(paste, "cd") // paste only lands in the line, without a newline
+	send(input, "\u001b[D")
+	send(input, "\u001b[D")
+	send(input, "X")
+	if line, col := commandLine(t, replay, "surf-api"); line != prompt+"abXcd" || col != demoWidth(prompt+"abX") {
+		t.Fatalf("inserting at the cursor: %q at %d", line, col)
+	}
+
+	send(input, "\u007f") // backspace removes the character before the cursor
+	if line, col := commandLine(t, replay, "surf-api"); line != prompt+"abcd" || col != demoWidth(prompt+"ab") {
+		t.Fatalf("backspace: %q at %d", line, col)
+	}
+
+	send(input, "\u0001") // ctrl-a
+	send(input, "_")
+	if line, col := commandLine(t, replay, "surf-api"); line != prompt+"_abcd" || col != demoWidth(prompt+"_") {
+		t.Fatalf("inserting at the start: %q at %d", line, col)
+	}
+
+	send(input, "\u0005") // ctrl-e
+	send(input, "\u001b[D")
+	send(input, "\u001b[3~") // delete removes the character at the cursor
+	if line, _ := commandLine(t, replay, "surf-api"); line != prompt+"_abc" {
+		t.Fatalf("delete: %q", line)
+	}
+
+	send(input, "\r")
+	if line, col := commandLine(t, replay, "surf-api"); line != prompt || col != demoWidth(prompt) {
+		t.Fatalf("enter should run the line and clear it: %q at %d", line, col)
+	}
+	if got := gridText(t, replay, "surf-api"); !strings.Contains(got, "[demo] ran: _abc") {
+		t.Fatalf("enter should record the command:\n%s", got)
+	}
+
+	// Control keys are never echoed as text.
+	send(input, "\u001b[A")
+	send(input, "\t")
+	if line, _ := commandLine(t, replay, "surf-api"); line != prompt {
+		t.Fatalf("control keys must not be echoed: %q", line)
+	}
+}

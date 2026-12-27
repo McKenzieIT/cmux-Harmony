@@ -47,6 +47,8 @@ type demoTerminal struct {
 	// choiceAgain is when an answered prompt comes back.
 	choice      *demoChoice
 	choiceAgain time.Time
+	// cursor is the insertion point inside typed, counted in runes.
+	cursor int
 }
 
 type demoChoice struct {
@@ -343,6 +345,9 @@ func (d *Demo) input(req Request, reply ReplyFunc) {
 		reply(false, nil, "not_found", "no such surface")
 		return
 	}
+	if p.Text == "\n" {
+		p.Text = "\r"
+	}
 	d.mu.Lock()
 	switch {
 	case p.Text == "\r":
@@ -358,10 +363,12 @@ func (d *Demo) input(req Request, reply ReplyFunc) {
 			t.choice, t.choiceAgain = nil, time.Now().Add(choiceReturns)
 		} else {
 			t.history = append(t.history, demoLine{{"[demo] ran: " + t.typed, 3}})
-			t.typed = ""
+			t.clearLine()
 		}
-	case p.Text == "\u0003":
-		t.typed += "^C"
+	case p.Text == "\u0003": // ctrl-c abandons the line
+		line := append(append(demoLine{}, t.prompt()...), demoSpan{t.typed + "^C", 6})
+		t.history = append(t.history, line)
+		t.clearLine()
 	case p.Text == "\u001b[A": // up
 		if t.choice != nil && t.choice.selected > 0 {
 			t.choice.selected--
@@ -370,15 +377,31 @@ func (d *Demo) input(req Request, reply ReplyFunc) {
 		if t.choice != nil && t.choice.selected < len(t.choice.options)-1 {
 			t.choice.selected++
 		}
+	case p.Text == "\u001b[D": // left
+		if t.cursor > 0 {
+			t.cursor--
+		}
+	case p.Text == "\u001b[C": // right
+		if t.cursor < len([]rune(t.typed)) {
+			t.cursor++
+		}
+	case p.Text == "\u001b[H", p.Text == "\u0001": // home, ctrl-a
+		t.cursor = 0
+	case p.Text == "\u001b[F", p.Text == "\u0005": // end, ctrl-e
+		t.cursor = len([]rune(t.typed))
+	case p.Text == "\u007f": // backspace
+		t.deleteAt(t.cursor - 1)
+	case p.Text == "\u001b[3~": // delete
+		t.deleteAt(t.cursor)
 	case p.Text == "\u001b": // esc
 		if t.choice != nil {
 			t.choice.cancelled = true
 			t.choice.selected = len(t.choice.options) - 1
 		}
-	case strings.HasPrefix(p.Text, "\u001b"), p.Text == "\t":
+	case strings.HasPrefix(p.Text, "\u001b"), p.Text == "\t", p.Text < " ":
 		// Other control sequences have no effect here; they are never echoed.
 	default:
-		t.typed += p.Text
+		t.insert(p.Text)
 	}
 	d.mu.Unlock()
 	reply(true, map[string]any{"input_ack": map[string]any{"status": 1}}, "", "")
@@ -397,10 +420,10 @@ func (d *Demo) paste(req Request, reply ReplyFunc) {
 		return
 	}
 	d.mu.Lock()
-	t.typed += p.Text
+	t.insert(p.Text)
 	if p.SubmitKey != "none" {
 		t.history = append(t.history, demoLine{{"[demo] sent: " + t.typed, 3}})
-		t.typed = ""
+		t.clearLine()
 	}
 	d.mu.Unlock()
 	reply(true, map[string]bool{"submitted": p.SubmitKey != "none"}, "", "")
@@ -493,6 +516,59 @@ func (t *demoTerminal) cursorRow() int {
 	return demoRows - 2
 }
 
+// cursorColumn is where the terminal cursor is drawn on the command line.
 func (t *demoTerminal) cursorColumn() int {
-	return demoWidth("mcken@studio " + t.heading + " % " + t.typed)
+	return demoWidth("mcken@studio " + t.heading + " % " + t.beforeCursor())
+}
+
+func (t *demoTerminal) beforeCursor() string {
+	runes := []rune(t.typed)
+	at := t.cursor
+	if at < 0 {
+		at = 0
+	} else if at > len(runes) {
+		at = len(runes)
+	}
+	return string(runes[:at])
+}
+
+// prompt is the shell prompt in front of the command line.
+func (t *demoTerminal) prompt() demoLine {
+	return demoLine{{"mcken@studio ", 1}, {t.heading + " ", 4}, {"% ", 2}}
+}
+
+// insert adds text at the cursor, the way a line editor does.
+func (t *demoTerminal) insert(text string) {
+	runes := []rune(t.typed)
+	at := len(runes)
+	if t.cursor >= 0 && t.cursor < at {
+		at = t.cursor
+	}
+	inserted := []rune(text)
+	out := make([]rune, 0, len(runes)+len(inserted))
+	out = append(out, runes[:at]...)
+	out = append(out, inserted...)
+	out = append(out, runes[at:]...)
+	t.typed = string(out)
+	t.cursor = at + len(inserted)
+}
+
+// deleteAt removes the rune at index, if there is one.
+func (t *demoTerminal) deleteAt(index int) {
+	runes := []rune(t.typed)
+	if index < 0 || index >= len(runes) {
+		return
+	}
+	out := make([]rune, 0, len(runes)-1)
+	out = append(out, runes[:index]...)
+	out = append(out, runes[index+1:]...)
+	t.typed = string(out)
+	if t.cursor > index {
+		t.cursor--
+	}
+}
+
+// clearLine empties the command line.
+func (t *demoTerminal) clearLine() {
+	t.typed, t.cursor = "", 0
 }
