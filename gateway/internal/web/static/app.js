@@ -24,10 +24,6 @@
   const FONT_FAMILY = 'ui-monospace, Menlo, Consolas, "Courier New", monospace';
   const MIN_FONT = 8;
   const MAX_FONT = 30;
-  // Terminal cells are about twice as tall as they are wide.
-  const CELL_ASPECT = 2.1;
-  // Below this cell width the text is too small to read on a phone.
-  const MIN_FIT_CELL = 5;
   const CAP_SCREEN_ANCHOR = 'terminal.render_grid.screen_anchor.v1';
   const MINUTE = 60;
   const HOUR = 60 * MINUTE;
@@ -492,6 +488,18 @@
     term.loading = false;
     term.status = '';
     if (first) {
+      // A terminal too wide for the screen starts at a readable fixed size.
+      // This only decides the starting mode: "适应宽度" stays a manual choice.
+      const viewW = $('term-scroll').clientWidth || 360;
+      if (state.fitWidth && P.tooWideToFit(viewW, grid.columns)) {
+        state.fitWidth = false;
+        $('fit-toggle').checked = false;
+        lsSet(LS.fit, '0');
+        if (!fitHintShown) {
+          fitHintShown = true;
+          toast('终端有 ' + grid.columns + ' 列，适应宽度会太小，已改用固定字号，可以左右滑动查看');
+        }
+      }
       relayoutTerminal();
       $('term-scroll').scrollTop = $('term-scroll').scrollHeight;
     } else {
@@ -522,25 +530,15 @@
       return;
     }
     const viewW = $('term-scroll').clientWidth || 360;
-    if (state.fitWidth && Math.floor(viewW / model.columns) < MIN_FIT_CELL) {
-      // Too many columns to stay legible: switch to a fixed font size and pan.
-      state.fitWidth = false;
-      $('fit-toggle').checked = false;
-      lsSet(LS.fit, '0');
-      if (!fitHintShown) {
-        fitHintShown = true;
-        toast('终端有 ' + model.columns + ' 列，适应宽度会太小，已改用固定字号，可以左右滑动查看');
-      }
-    }
-    let cw = 8;
-    let ch = 17;
+    let cells;
     if (state.fitWidth) {
-      ch = Math.max(5, Math.round(cw * CELL_ASPECT));
+      cells = P.fitCells(viewW, model.columns);
     } else {
       ctx.font = state.fontSize + 'px ' + FONT_FAMILY;
-      cw = Math.max(4, Math.ceil(ctx.measureText('M').width));
-      ch = Math.round(state.fontSize * 1.35);
+      cells = P.fixedCells(state.fontSize, ctx.measureText('M').width);
     }
+    const cw = cells.width;
+    const ch = cells.height;
     term.cellW = cw;
     term.cellH = ch;
     const dpr = window.devicePixelRatio || 1;
@@ -1188,7 +1186,48 @@
     }
   }
 
+  const KEY_SEQUENCES = {
+    ArrowUp: '\u001b[A',
+    ArrowDown: '\u001b[B',
+    ArrowRight: '\u001b[C',
+    ArrowLeft: '\u001b[D',
+    Enter: '\r',
+    Escape: '\u001b',
+    Tab: '\t',
+    Backspace: '\u007f'
+  };
+
+  // On a hardware keyboard (desktop, or a phone with a keyboard attached),
+  // keys pressed while the terminal is open go to the terminal itself, as
+  // they would in a real one, unless the user is typing in the text box or
+  // operating a button.
+  function onTerminalKey(ev) {
+    if (state.screen !== 'terminal') {
+      return;
+    }
+    const active = document.activeElement;
+    if (active !== null && (active.tagName === 'INPUT' || active.tagName === 'BUTTON' || active.tagName === 'SELECT' || active.tagName === 'TEXTAREA')) {
+      return;
+    }
+    let seq = null;
+    if (ev.ctrlKey && !ev.metaKey && !ev.altKey && (ev.key === 'c' || ev.key === 'C')) {
+      seq = '\u0003';
+    } else if (!ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      if (Object.prototype.hasOwnProperty.call(KEY_SEQUENCES, ev.key)) {
+        seq = KEY_SEQUENCES[ev.key];
+      } else if (ev.key.length === 1) {
+        seq = ev.key;
+      }
+    }
+    if (seq === null) {
+      return;
+    }
+    ev.preventDefault();
+    sendKey(seq);
+  }
+
   function wire() {
+    document.addEventListener('keydown', onTerminalKey);
     $('nav-back').addEventListener('click', () => showScreen('list'));
     $('nav-refresh').addEventListener('click', () => refreshAll());
     $('nav-feed').addEventListener('click', () => showScreen('feed'));

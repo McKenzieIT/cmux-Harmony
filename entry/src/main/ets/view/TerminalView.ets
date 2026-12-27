@@ -116,6 +116,15 @@ export struct TerminalView {
     }
     if (this.loading) {
       this.loading = false;
+      // A terminal too wide for the screen starts at a readable fixed size.
+      // This only decides the starting mode: "适应宽度" stays a manual choice.
+      if (this.fitWidth && Math.floor(this.viewW / grid.columns) < MIN_FIT_CELL) {
+        this.fitWidth = false;
+        if (!this.fitHintShown) {
+          this.fitHintShown = true;
+          this.store.showToast(RES.string('terminal_too_wide', grid.columns));
+        }
+      }
       this.relayout();
     }
     this.status = '';
@@ -135,14 +144,6 @@ export struct TerminalView {
     const m = this.model;
     if (m.columns <= 0 || m.rows <= 0) {
       return;
-    }
-    if (this.fitWidth && Math.floor(this.viewW / m.columns) < MIN_FIT_CELL) {
-      // Too many columns to stay legible: switch to a fixed font size and pan.
-      this.fitWidth = false;
-      if (!this.fitHintShown) {
-        this.fitHintShown = true;
-        this.store.showToast(RES.string('terminal_too_wide', m.columns));
-      }
     }
     let cw = 8;
     let ch = 17;

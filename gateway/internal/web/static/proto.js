@@ -737,6 +737,26 @@ const WIDE = [
     }
   }
 
+  // ---------------------------------------------------------------- cell geometry
+  // Terminal cells are about twice as tall as they are wide. In "fit width"
+  // mode every column fits the view; otherwise cells follow the font size.
+  const CELL_ASPECT = 2.1;
+  const MIN_FIT_CELL = 5;
+
+  function fitCells(viewWidth, columns) {
+    const width = Math.max(2, Math.floor(viewWidth / columns));
+    return { width: width, height: Math.max(5, Math.round(width * CELL_ASPECT)) };
+  }
+
+  function fixedCells(fontSize, mWidth) {
+    return { width: Math.max(4, Math.ceil(mWidth)), height: Math.round(fontSize * 1.35) };
+  }
+
+  /** True when fitting every column would make the text too small to read. */
+  function tooWideToFit(viewWidth, columns) {
+    return Math.floor(viewWidth / columns) < MIN_FIT_CELL;
+  }
+
   const DEFAULT_STYLE = {
     id: 0, foreground: null, background: null, bold: false, faint: false, italic: false,
     underline: false, blink: false, inverse: false, invisible: false, strikethrough: false, overline: false
@@ -1101,7 +1121,10 @@ const WIDE = [
     decodeGateway: decodeGateway,
     parseHash: parseHash,
     describeError: describeError,
-    PeriodicPoller: PeriodicPoller
+    PeriodicPoller: PeriodicPoller,
+    fitCells: fitCells,
+    fixedCells: fixedCells,
+    tooWideToFit: tooWideToFit
   };
   root.CmxProto = api;
   if (typeof module !== 'undefined' && module.exports) {

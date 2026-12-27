@@ -3,6 +3,7 @@ package cmuxtest
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -42,6 +43,15 @@ type demoTerminal struct {
 	// typed is the text after the prompt; history holds lines produced by input.
 	typed   string
 	history []demoLine
+	// choice is a pending multiple-choice prompt, moved with the arrow keys.
+	choice *demoChoice
+}
+
+type demoChoice struct {
+	question  string
+	options   []string
+	selected  int
+	cancelled bool
 }
 
 type demoWorkspace struct {
@@ -84,7 +94,11 @@ func NewDemo() *Demo {
 	}
 	now := time.Now()
 	apiTerm := &demoTerminal{surfaceID: "surf-api", title: "zsh", heading: "api-server", body: zshBody()}
-	docsTerm := &demoTerminal{surfaceID: "surf-docs", title: "zsh", heading: "docs-site", body: docsBody()}
+	docsTerm := &demoTerminal{surfaceID: "surf-docs", title: "zsh", heading: "docs-site", body: docsBody(),
+		choice: &demoChoice{
+			question: "Do you want to proceed?",
+			options:  []string{"Yes", "Yes, and don't ask again for this session", "No (esc)"},
+		}}
 	dbTerm := &demoTerminal{surfaceID: "surf-db", title: "psql", heading: "迁移", body: dbBody()}
 	shTerm := &demoTerminal{surfaceID: "surf-db-sh", title: "zsh", heading: "数据迁移", body: zshBody()}
 	for _, t := range []*demoTerminal{apiTerm, docsTerm, dbTerm, shTerm} {
@@ -177,12 +191,6 @@ func docsBody() []demoLine {
 		{{"Claude Code wants to run:", 0}},
 		{{"npm run deploy -- --prod", 8}},
 		{},
-		{{"Do you want to proceed?", 3}},
-		{{"❯ 1. Yes", 4}},
-		{{"  2. Yes, and don't ask again for this session", 0}},
-		{{"  3. No (esc)", 0}},
-		{},
-		{{"中文文档：", 4}, {"docs/quick-start.md 已更新，等待审阅。", 0}},
 	}
 }
 
@@ -323,13 +331,39 @@ func (d *Demo) input(req Request, reply ReplyFunc) {
 		return
 	}
 	d.mu.Lock()
-	switch p.Text {
-	case "\r":
-		t.history = append(t.history, demoLine{{"[demo] ran: " + t.typed, 3}})
-		t.typed = ""
-	case "\u0003":
+	switch {
+	case p.Text == "\r":
+		if t.choice != nil {
+			// Enter confirms the highlighted option, the way a TUI prompt does.
+			opt := t.choice.options[t.choice.selected]
+			style := 1
+			note := "[demo] answered: "
+			if t.choice.cancelled {
+				style, note = 6, "[demo] cancelled: "
+			}
+			t.history = append(t.history, demoLine{{note + opt, style}})
+			t.choice = nil
+		} else {
+			t.history = append(t.history, demoLine{{"[demo] ran: " + t.typed, 3}})
+			t.typed = ""
+		}
+	case p.Text == "\u0003":
 		t.typed += "^C"
-	case "\u001b":
+	case p.Text == "\u001b[A": // up
+		if t.choice != nil && t.choice.selected > 0 {
+			t.choice.selected--
+		}
+	case p.Text == "\u001b[B": // down
+		if t.choice != nil && t.choice.selected < len(t.choice.options)-1 {
+			t.choice.selected++
+		}
+	case p.Text == "\u001b": // esc
+		if t.choice != nil {
+			t.choice.cancelled = true
+			t.choice.selected = len(t.choice.options) - 1
+		}
+	case strings.HasPrefix(p.Text, "\u001b"), p.Text == "\t":
+		// Other control sequences have no effect here; they are never echoed.
 	default:
 		t.typed += p.Text
 	}
@@ -409,6 +443,25 @@ func (t *demoTerminal) grid(now time.Time) []any {
 		}
 		put(row, line)
 		row++
+	}
+	if t.choice != nil {
+		// A pending multiple-choice prompt; the highlighted option moves
+		// with the arrow keys and Enter confirms it.
+		if row < demoRows-4 {
+			put(row, demoLine{{t.choice.question, 3}})
+			row++
+		}
+		for i, opt := range t.choice.options {
+			if row >= demoRows-4 {
+				break
+			}
+			marker, style := "  ", 0
+			if i == t.choice.selected {
+				marker, style = "❯ ", 4
+			}
+			put(row, demoLine{{marker, style}, {fmt.Sprintf("%d. %s", i+1, opt), style}})
+			row++
+		}
 	}
 	for _, line := range t.history {
 		if row >= demoRows-4 {

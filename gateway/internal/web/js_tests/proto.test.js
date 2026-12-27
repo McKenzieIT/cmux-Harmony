@@ -229,3 +229,23 @@ test('PeriodicPoller kick runs at once', async () => {
   poller.stop();
   assert.equal(calls, 1);
 });
+
+test('fitCells fits every column into the view width', () => {
+  assert.deepEqual(P.fitCells(390, 100), { width: 3, height: 6 });
+  assert.deepEqual(P.fitCells(390, 60), { width: 6, height: 13 });
+  assert.deepEqual(P.fitCells(844, 100), { width: 8, height: 17 });
+  // Never smaller than two pixels, even for absurd widths.
+  assert.equal(P.fitCells(100, 500).width, 2);
+});
+
+test('fixedCells follow the font', () => {
+  assert.deepEqual(P.fixedCells(13, 7.8), { width: 8, height: 18 });
+  assert.deepEqual(P.fixedCells(9, 5), { width: 5, height: 12 });
+  assert.equal(P.fixedCells(8, 1).width, 4);
+});
+
+test('tooWideToFit flags terminals that would become unreadable', () => {
+  assert.equal(P.tooWideToFit(390, 100), true);
+  assert.equal(P.tooWideToFit(390, 60), false);
+  assert.equal(P.tooWideToFit(844, 100), false);
+});
