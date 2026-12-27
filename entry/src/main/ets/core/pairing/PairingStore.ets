@@ -16,38 +16,49 @@ const ASSET_ALIAS: string = 'cmux-harmony.gateway-token';
 const ASSET_NOT_FOUND: number = 24000002;
 const ASSET_DUPLICATE: number = 24000003;
 
+function describe(e: Object): string {
+  const err = e as BusinessError;
+  return err.code.toString() + ' ' + err.message;
+}
+
 /**
  * Keeps the pairing between launches: address and Mac name in Preferences, the
  * token in Asset Store (encrypted at rest by the system).
  */
 export class PairingStore {
   static async load(context: common.Context): Promise<PairingInfo | null> {
+    let host = '';
+    let port = 0;
+    let name = '';
     try {
       const options: preferences.Options = { name: PREFS_NAME };
       const prefs = preferences.getPreferencesSync(context, options);
-      const host = prefs.getSync(KEY_HOST, '') as string;
-      const port = prefs.getSync(KEY_PORT, 0) as number;
-      const name = prefs.getSync(KEY_NAME, '') as string;
-      const token = PairingStore.readToken();
-      if (host === '' || !(port > 0) || token === '') {
-        return null;
-      }
-      const info: PairingInfo = { host: host, port: port, token: token, name: name };
-      return info;
+      host = prefs.getSync(KEY_HOST, '') as string;
+      port = prefs.getSync(KEY_PORT, 0) as number;
+      name = prefs.getSync(KEY_NAME, '') as string;
     } catch (e) {
-      const err = e as BusinessError;
-      Log.warn('cannot load pairing: ' + err.message);
+      Log.warn('cannot load the saved address: ' + describe(e));
+    }
+    const token = PairingStore.readToken();
+    if (host === '' || !(port > 0) || token === '') {
       return null;
     }
+    const info: PairingInfo = { host: host, port: port, token: token, name: name };
+    return info;
   }
 
   static async save(context: common.Context, info: PairingInfo): Promise<void> {
-    const options: preferences.Options = { name: PREFS_NAME };
-    const prefs = preferences.getPreferencesSync(context, options);
-    prefs.putSync(KEY_HOST, info.host);
-    prefs.putSync(KEY_PORT, info.port);
-    prefs.putSync(KEY_NAME, info.name);
-    await prefs.flush();
+    try {
+      const options: preferences.Options = { name: PREFS_NAME };
+      const prefs = preferences.getPreferencesSync(context, options);
+      prefs.putSync(KEY_HOST, info.host);
+      prefs.putSync(KEY_PORT, info.port);
+      prefs.putSync(KEY_NAME, info.name);
+      await prefs.flush();
+    } catch (e) {
+      // The address is a convenience; losing it only means typing it again.
+      Log.warn('cannot save the address: ' + describe(e));
+    }
     PairingStore.writeToken(info.token);
   }
 
@@ -60,7 +71,7 @@ export class PairingStore {
       prefs.deleteSync(KEY_NAME);
       await prefs.flush();
     } catch (e) {
-      Log.warn('cannot clear preferences');
+      Log.warn('cannot clear preferences: ' + describe(e));
     }
     PairingStore.removeToken();
   }
@@ -70,14 +81,18 @@ export class PairingStore {
   }
 
   private static aliasQuery(): asset.AssetMap {
-    const query: asset.AssetMap = new Map<string, asset.Value>();
+    const query: asset.AssetMap = new Map<asset.Tag, asset.Value>();
     query.set(asset.Tag.ALIAS, PairingStore.aliasBytes());
     return query;
   }
 
+  private static tokenBytes(token: string): Uint8Array {
+    return new util.TextEncoder().encodeInto(token);
+  }
+
   private static readToken(): string {
     try {
-      const query: asset.AssetMap = new Map<string, asset.Value>();
+      const query: asset.AssetMap = new Map<asset.Tag, asset.Value>();
       query.set(asset.Tag.ALIAS, PairingStore.aliasBytes());
       query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
       const found: Array<asset.AssetMap> = asset.querySync(query);
@@ -88,19 +103,20 @@ export class PairingStore {
       if (secret === undefined || !(secret instanceof Uint8Array)) {
         return '';
       }
-      return util.TextDecoder.create("utf-8").decodeToString(secret as Uint8Array);
+      return util.TextDecoder.create('utf-8').decodeToString(secret as Uint8Array);
     } catch (e) {
       const err = e as BusinessError;
+      // NOT_FOUND is the normal case before the first pairing.
       if (err.code !== ASSET_NOT_FOUND) {
-        Log.warn('cannot read the token: ' + err.code.toString() + ' ' + err.message);
+        Log.warn('cannot read the token: ' + describe(e));
       }
       return '';
     }
   }
 
   private static writeToken(token: string): void {
-    const attrs: asset.AssetMap = new Map<string, asset.Value>();
-    attrs.set(asset.Tag.SECRET, new util.TextEncoder().encodeInto(token));
+    const attrs: asset.AssetMap = new Map<asset.Tag, asset.Value>();
+    attrs.set(asset.Tag.SECRET, PairingStore.tokenBytes(token));
     attrs.set(asset.Tag.ALIAS, PairingStore.aliasBytes());
     attrs.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
     try {
@@ -109,12 +125,17 @@ export class PairingStore {
     } catch (e) {
       const err = e as BusinessError;
       if (err.code !== ASSET_DUPLICATE) {
-        throw err;
+        throw new Error('cannot save the pairing token: ' + describe(e));
       }
     }
-    const update: asset.AssetMap = new Map<string, asset.Value>();
-    update.set(asset.Tag.SECRET, new util.TextEncoder().encodeInto(token));
-    asset.updateSync(PairingStore.aliasQuery(), update);
+    // The alias already exists: replace the secret instead.
+    const update: asset.AssetMap = new Map<asset.Tag, asset.Value>();
+    update.set(asset.Tag.SECRET, PairingStore.tokenBytes(token));
+    try {
+      asset.updateSync(PairingStore.aliasQuery(), update);
+    } catch (e) {
+      throw new Error('cannot replace the pairing token: ' + describe(e));
+    }
   }
 
   private static removeToken(): void {
@@ -123,7 +144,7 @@ export class PairingStore {
     } catch (e) {
       const err = e as BusinessError;
       if (err.code !== ASSET_NOT_FOUND) {
-        Log.warn('cannot remove the token: ' + err.code.toString());
+        Log.warn('cannot remove the token: ' + describe(e));
       }
     }
   }

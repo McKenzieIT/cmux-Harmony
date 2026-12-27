@@ -286,7 +286,7 @@ export struct TerminalView {
     }
   }
 
-  private async key(seq: string): Promise<void> {
+  private async sendKey(seq: string): Promise<void> {
     const ok = await this.store.sendKey(this.surfaceId(), seq);
     if (ok) {
       this.poller.kick();
@@ -331,6 +331,7 @@ export struct TerminalView {
     }
     this.getUIContext().showActionSheet({
       title: RES.string('home_terminal_picker'),
+      message: RES.string('home_terminal_picker_message'),
       sheets: sheets,
       confirm: {
         value: RES.string('home_cancel'),
@@ -460,7 +461,7 @@ export struct TerminalView {
                 .fontColor($r('app.color.text_primary'))
                 .backgroundColor($r('app.color.background'))
                 .onClick(() => {
-                  this.key(k.seq);
+                  this.sendKey(k.seq);
                 })
             }, (k: KeyDef): string => k.label)
           }

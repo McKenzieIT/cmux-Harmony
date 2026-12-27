@@ -32,6 +32,7 @@
     { "name": "home_cancel", "value": "Cancel" },
     { "name": "home_pinned", "value": "Pinned" },
     { "name": "home_terminal_picker", "value": "Choose a terminal" },
+    { "name": "home_terminal_picker_message", "value": "Choose the terminal to show" },
     { "name": "home_unread", "value": "%d unread" },
 
     { "name": "feed_title", "value": "Approvals" },

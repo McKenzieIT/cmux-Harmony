@@ -118,8 +118,12 @@ export class CmuxConnection {
     this.session++;
     if (ws !== null) {
       try {
-        ws.off();
-        ws.close().catch((err: BusinessError) => {
+        // off() has no argument-less overload: unsubscribe each event by name.
+        ws.off('open');
+        ws.off('message');
+        ws.off('close');
+        ws.off('error');
+        ws.close({ code: 1000, reason: 'client closed' }).catch((err: BusinessError) => {
           Log.debug('close: ' + err.message);
         });
       } catch (e) {

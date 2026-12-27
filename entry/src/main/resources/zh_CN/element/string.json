@@ -32,6 +32,7 @@
     { "name": "home_cancel", "value": "取消" },
     { "name": "home_pinned", "value": "置顶" },
     { "name": "home_terminal_picker", "value": "选择终端" },
+    { "name": "home_terminal_picker_message", "value": "选择要查看的终端" },
     { "name": "home_unread", "value": "%d 条未读" },
 
     { "name": "feed_title", "value": "审批" },
