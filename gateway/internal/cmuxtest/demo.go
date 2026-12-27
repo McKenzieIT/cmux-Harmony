@@ -43,8 +43,10 @@ type demoTerminal struct {
 	// typed is the text after the prompt; history holds lines produced by input.
 	typed   string
 	history []demoLine
-	// choice is a pending multiple-choice prompt, moved with the arrow keys.
-	choice *demoChoice
+	// choice is a pending multiple-choice prompt, moved with the arrow keys;
+	// choiceAgain is when an answered prompt comes back.
+	choice      *demoChoice
+	choiceAgain time.Time
 }
 
 type demoChoice struct {
@@ -94,11 +96,7 @@ func NewDemo() *Demo {
 	}
 	now := time.Now()
 	apiTerm := &demoTerminal{surfaceID: "surf-api", title: "zsh", heading: "api-server", body: zshBody()}
-	docsTerm := &demoTerminal{surfaceID: "surf-docs", title: "zsh", heading: "docs-site", body: docsBody(),
-		choice: &demoChoice{
-			question: "Do you want to proceed?",
-			options:  []string{"Yes", "Yes, and don't ask again for this session", "No (esc)"},
-		}}
+	docsTerm := &demoTerminal{surfaceID: "surf-docs", title: "zsh", heading: "docs-site", body: docsBody(), choice: docsChoice()}
 	dbTerm := &demoTerminal{surfaceID: "surf-db", title: "psql", heading: "迁移", body: dbBody()}
 	shTerm := &demoTerminal{surfaceID: "surf-db-sh", title: "zsh", heading: "数据迁移", body: zshBody()}
 	for _, t := range []*demoTerminal{apiTerm, docsTerm, dbTerm, shTerm} {
@@ -193,6 +191,18 @@ func docsBody() []demoLine {
 		{},
 	}
 }
+
+// docsChoice is the approval prompt shown in the docs-site terminal.
+func docsChoice() *demoChoice {
+	return &demoChoice{
+		question: "Do you want to proceed?",
+		options:  []string{"Yes", "Yes, and don't ask again for this session", "No (esc)"},
+	}
+}
+
+// choiceReturns is how long the demo waits before asking again, so the
+// prompt can be tried more than once.
+const choiceReturns = 6 * time.Second
 
 func dbBody() []demoLine {
 	return []demoLine{
@@ -300,6 +310,9 @@ func (d *Demo) replay(req Request, reply ReplyFunc) {
 	}
 	now := time.Now()
 	d.mu.Lock()
+	if t.choice == nil && !t.choiceAgain.IsZero() && now.After(t.choiceAgain) {
+		t.choice, t.choiceAgain = docsChoice(), time.Time{}
+	}
 	revision := d.baseRevision + now.Unix()
 	spans := t.grid(now)
 	d.mu.Unlock()
@@ -342,7 +355,7 @@ func (d *Demo) input(req Request, reply ReplyFunc) {
 				style, note = 6, "[demo] cancelled: "
 			}
 			t.history = append(t.history, demoLine{{note + opt, style}})
-			t.choice = nil
+			t.choice, t.choiceAgain = nil, time.Now().Add(choiceReturns)
 		} else {
 			t.history = append(t.history, demoLine{{"[demo] ran: " + t.typed, 3}})
 			t.typed = ""
