@@ -57,6 +57,8 @@
     { "name": "terminal_send", "value": "Send" },
     { "name": "terminal_paste", "value": "Paste only" },
     { "name": "terminal_input_hint", "value": "Type something to send" },
+    { "name": "terminal_phone_width", "value": "Phone width" },
+    { "name": "terminal_phone_width_unsupported", "value": "This cmux cannot lay the terminal out for this screen; cmux 0.65 or later is needed" },
     { "name": "terminal_fit_width", "value": "Fit width" },
     { "name": "terminal_switch", "value": "Switch terminal" },
     { "name": "terminal_loading", "value": "Loading terminal…" },

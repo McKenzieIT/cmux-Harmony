@@ -4,6 +4,7 @@ import protocolTest from './CmuxProtocol.test';
 import gridModelTest from './GridModel.test';
 import pairingLinkTest from './PairingLink.test';
 import pollerTest from './Poller.test';
+import sharedSizingTest from './SharedSizing.test';
 
 export default function testsList() {
   charWidthTest();
@@ -12,4 +13,5 @@ export default function testsList() {
   protocolTest();
   pairingLinkTest();
   pollerTest();
+  sharedSizingTest();
 }

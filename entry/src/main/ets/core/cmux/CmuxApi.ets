@@ -1,8 +1,18 @@
 import { CmuxConnection, RpcResult } from './CmuxConnection';
+import { ViewportReport } from '../terminal/SharedSizing';
 
+/**
+ * Replay params. The viewport fields take part in cmux's shared sizing when
+ * client_id is set; empty values mean "no size report".
+ */
 interface ReplayParams {
   surface_id: string;
   anchor: string;
+  client_id: string;
+  viewport_columns: number;
+  viewport_rows: number;
+  device_kind: string;
+  device_name: string;
 }
 
 interface SurfaceTextParams {
@@ -63,10 +73,20 @@ export class CmuxApi {
   /**
    * Fetches the terminal's rendered grid. With screenAnchor the live screen is
    * returned regardless of where the Mac has scrolled (needs capability
-   * terminal.render_grid.screen_anchor.v1).
+   * terminal.render_grid.screen_anchor.v1). With a viewport report, cmux lays
+   * the terminal out at the reported size while reports keep coming (shared
+   * sizing), so the text reflows to this device's width.
    */
-  replay(surfaceId: string, screenAnchor: boolean): Promise<RpcResult> {
-    const params: ReplayParams = { surface_id: surfaceId, anchor: screenAnchor ? 'screen' : 'viewport' };
+  replay(surfaceId: string, screenAnchor: boolean, report: ViewportReport | null): Promise<RpcResult> {
+    const params: ReplayParams = {
+      surface_id: surfaceId,
+      anchor: screenAnchor ? 'screen' : 'viewport',
+      client_id: report === null ? '' : report.client_id,
+      viewport_columns: report === null ? 0 : report.viewport_columns,
+      viewport_rows: report === null ? 0 : report.viewport_rows,
+      device_kind: report === null ? '' : report.device_kind,
+      device_name: report === null ? '' : report.device_name
+    };
     return this.conn.request('mobile.terminal.replay', params);
   }
 

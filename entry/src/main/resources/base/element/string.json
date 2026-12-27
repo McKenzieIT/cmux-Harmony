@@ -57,6 +57,8 @@
     { "name": "terminal_send", "value": "发送" },
     { "name": "terminal_paste", "value": "仅粘贴" },
     { "name": "terminal_input_hint", "value": "输入要发送的内容" },
+    { "name": "terminal_phone_width", "value": "按手机宽度" },
+    { "name": "terminal_phone_width_unsupported", "value": "这个 cmux 不支持按手机宽度显示，需要 0.65 或更新版本" },
     { "name": "terminal_fit_width", "value": "适应宽度" },
     { "name": "terminal_switch", "value": "切换终端" },
     { "name": "terminal_loading", "value": "正在加载终端…" },

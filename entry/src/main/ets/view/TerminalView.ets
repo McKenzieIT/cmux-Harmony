@@ -1,6 +1,7 @@
 import { PeriodicPoller } from '../core/Poller';
 import { ApplyResult, GridModel } from '../core/terminal/GridModel';
 import { PlacedCluster, layoutSpan } from '../core/terminal/Cluster';
+import { PhoneGrid, ViewportReport, phoneGrid, supportsSharedSizing, viewportReport } from '../core/terminal/SharedSizing';
 import { GridStyle, Workspace, decodeReplay } from '../model/CmuxProtocol';
 import { RES } from '../common/Res';
 import { AppStore, describeError } from '../store/AppStore';
@@ -8,6 +9,12 @@ import { AppStore, describeError } from '../store/AppStore';
 interface KeyDef {
   label: string;
   seq: string;
+}
+
+/** Pixel size of one terminal cell. */
+interface CellSize {
+  width: number;
+  height: number;
 }
 
 /** Soft keyboards cannot produce these, so they live on a key bar. */
@@ -55,15 +62,21 @@ export struct TerminalView {
 
   @Local fontSize: number = 13;
   @Local fitWidth: boolean = true;
+  /** "按手机宽度显示": have cmux lay the terminal out at this screen's size. */
+  @Local phoneWidth: boolean = false;
   @Local draft: string = '';
   @Local cellW: number = 8;
   @Local cellH: number = 17;
   @Local canvasW: number = 1;
   @Local canvasH: number = 1;
   @Local viewW: number = 360;
+  @Local viewH: number = 640;
   @Local status: string = '';
   @Local loading: boolean = true;
   private fitHintShown: boolean = false;
+  /** Identifies this device's size reports to cmux. */
+  private clientId: string = 'harmony-' + Math.floor(Math.random() * 0xFFFFFFFF).toString(16) +
+    '-' + Date.now().toString(16);
 
   aboutToAppear(): void {
     this.anchorScreen = this.store.screenAnchor;
@@ -81,6 +94,36 @@ export struct TerminalView {
     return this.store.openedSurfaceId;
   }
 
+  /** True when the terminal is being laid out at this screen's size. */
+  private phoneWidthActive(): boolean {
+    const host = this.store.host;
+    return this.phoneWidth && host !== null && supportsSharedSizing(host.capabilities);
+  }
+
+  /**
+   * The report sent with every replay in phone-width mode: a grid that fills
+   * the view at the current font. The grid is drawn at that same font (see
+   * relayout), so the canvas comes out exactly the view's size.
+   */
+  private viewportReport(): ViewportReport | null {
+    if (!this.phoneWidthActive()) {
+      return null;
+    }
+    const cells: CellSize = this.fixedCells();
+    const grid: PhoneGrid = phoneGrid(this.viewW, this.viewH, cells.width, cells.height);
+    return viewportReport(this.clientId, grid, 'cmux Harmony');
+  }
+
+  /** Pixel size of one terminal cell at the user's chosen font size. */
+  private fixedCells(): CellSize {
+    this.ctx.font = `${this.fontSize}px ${FONT_FAMILY}`;
+    const size: CellSize = {
+      width: Math.max(4, Math.ceil(this.ctx.measureText('M').width)),
+      height: Math.round(this.fontSize * 1.35)
+    };
+    return size;
+  }
+
   /** One poll: fetch the grid, apply it, repaint, and report the next delay. */
   private async poll(): Promise<number> {
     const surfaceId = this.surfaceId();
@@ -95,7 +138,7 @@ export struct TerminalView {
       return 1000;
     }
     const started = Date.now();
-    const res = await this.store.apiRef.replay(surfaceId, this.anchorScreen);
+    const res = await this.store.apiRef.replay(surfaceId, this.anchorScreen, this.viewportReport());
     if (!res.ok) {
       this.status = describeError(res);
       this.loading = false;
@@ -117,11 +160,14 @@ export struct TerminalView {
       this.unchanged++;
       delay = this.unchanged < 4 ? 700 : (this.unchanged < 12 ? 1500 : 2500);
     }
-    if (this.loading) {
-      this.loading = false;
+    const wasLoading = this.loading;
+    this.loading = false;
+    // The first frame, or a grid that changed shape (the Mac resized its
+    // window, or phone-width mode was switched): lay the canvas out again.
+    if (wasLoading || grid.columns !== this.model.columns || grid.rows !== this.model.rows) {
       // A terminal too wide for the screen starts at a readable fixed size.
       // This only decides the starting mode: "适应宽度" stays a manual choice.
-      if (this.fitWidth && Math.floor(this.viewW / grid.columns) < MIN_FIT_CELL) {
+      if (!this.phoneWidthActive() && this.fitWidth && Math.floor(this.viewW / grid.columns) < MIN_FIT_CELL) {
         this.fitWidth = false;
         if (!this.fitHintShown) {
           this.fitHintShown = true;
@@ -140,6 +186,11 @@ export struct TerminalView {
   // ---------------------------------------------------------------------------
 
   private fontPx(): number {
+    // In phone-width mode the grid is drawn at the chosen font size; in
+    // fit-width mode the cells (and so the text) are sized by the view.
+    if (this.phoneWidthActive()) {
+      return Math.max(4, this.fontSize);
+    }
     return Math.max(4, Math.round(this.fitWidth ? this.cellH * 0.72 : this.fontSize));
   }
 
@@ -150,13 +201,19 @@ export struct TerminalView {
     }
     let cw = 8;
     let ch = 17;
-    if (this.fitWidth) {
+    if (this.phoneWidthActive()) {
+      // The grid was sized for this screen at this font: draw it at that font
+      // so it fills the view exactly, whatever the fit-width switch says.
+      const cells: CellSize = this.fixedCells();
+      cw = cells.width;
+      ch = cells.height;
+    } else if (this.fitWidth) {
       cw = Math.max(2, Math.floor(this.viewW / m.columns));
       ch = Math.max(5, Math.round(cw * CELL_ASPECT));
     } else {
-      this.ctx.font = `${this.fontSize}px ${FONT_FAMILY}`;
-      cw = Math.max(4, Math.ceil(this.ctx.measureText('M').width));
-      ch = Math.round(this.fontSize * 1.35);
+      const cells: CellSize = this.fixedCells();
+      cw = cells.width;
+      ch = cells.height;
     }
     this.cellW = cw;
     this.cellH = ch;
@@ -294,6 +351,14 @@ export struct TerminalView {
   }
 
   private stepFont(delta: number): void {
+    if (this.phoneWidthActive()) {
+      // The grid is re-laid out for the new size, so the terminal stays exactly
+      // as wide as the screen: fewer columns for a bigger font.
+      this.fontSize = Math.max(MIN_FONT, Math.min(MAX_FONT, this.fontSize + delta));
+      this.loading = true;
+      this.poller.kick();
+      return;
+    }
     if (this.fitWidth) {
       // Leaving fit mode starts from the size that was on screen.
       this.fontSize = Math.max(MIN_FONT, Math.min(MAX_FONT, this.fontPx()));
@@ -301,6 +366,16 @@ export struct TerminalView {
     this.fitWidth = false;
     this.fontSize = Math.max(MIN_FONT, Math.min(MAX_FONT, this.fontSize + delta));
     this.relayout();
+  }
+
+  /** Switches phone-width mode; the next replay carries or drops the size report. */
+  private setPhoneWidth(on: boolean): void {
+    this.phoneWidth = on;
+    if (on && !this.phoneWidthActive()) {
+      this.store.showToast(RES.string('terminal_phone_width_unsupported'));
+    }
+    this.loading = true;
+    this.poller.kick();
   }
 
   private hasSeveralTerminals(): boolean {
@@ -365,6 +440,17 @@ export struct TerminalView {
               this.pickTerminal();
             })
           Blank()
+          Row({ space: 4 }) {
+            Text($r('app.string.terminal_phone_width'))
+              .fontSize(12)
+              .fontColor($r('app.color.text_secondary'))
+            Toggle({ type: ToggleType.Switch, isOn: this.phoneWidth })
+              .selectedColor($r('app.color.accent'))
+              .onChange((on: boolean) => {
+                this.setPhoneWidth(on);
+              })
+          }
+          .alignItems(VerticalAlign.Center)
           Button('A−')
             .fontSize(14)
             .height(32)
@@ -415,11 +501,20 @@ export struct TerminalView {
           .scrollBar(BarState.Auto)
           .onAreaChange((oldValue: Area, newValue: Area) => {
             const w = Number(newValue.width);
-            if (w > 0 && w !== this.viewW) {
+            const h = Number(newValue.height);
+            const widthChanged = w > 0 && w !== this.viewW;
+            if (w > 0) {
               this.viewW = w;
-              if (this.fitWidth) {
-                this.relayout();
-              }
+            }
+            if (h > 0) {
+              this.viewH = h;
+            }
+            if (widthChanged && this.fitWidth) {
+              this.relayout();
+            } else if ((widthChanged || h > 0) && this.phoneWidthActive() && !this.model.isEmpty()) {
+              // The view changed shape, so the reported grid should follow it.
+              this.loading = true;
+              this.poller.kick();
             }
           })
           .gesture(
@@ -512,6 +607,21 @@ export struct TerminalView {
   }
 
   private onPinch(scale: number): void {
+    if (this.phoneWidthActive()) {
+      // Like the A+/A- buttons: a new grid size, not a new fit.
+      if (scale > this.pinchScale * 1.12 && this.fontSize < MAX_FONT) {
+        this.fontSize++;
+        this.pinchScale = scale;
+        this.loading = true;
+        this.poller.kick();
+      } else if (scale < this.pinchScale * 0.88 && this.fontSize > MIN_FONT) {
+        this.fontSize--;
+        this.pinchScale = scale;
+        this.loading = true;
+        this.poller.kick();
+      }
+      return;
+    }
     if (this.fitWidth) {
       // Pinching switches from fit-to-width to a free font size.
       this.fontSize = Math.max(MIN_FONT, Math.min(MAX_FONT, this.fontPx()));
