@@ -11,13 +11,15 @@ Both do the same thing: see the workspaces and terminal screens of the cmux on y
 
 > Not affiliated with the cmux team (Manaflow). Protocol definitions are ported from the open-source [manaflow-ai/cmux](https://github.com/manaflow-ai/cmux).
 
-**Current state (2026-12-27)**
+**Current state (2026-12-28)**
 
 | Part | State |
 | --- | --- |
 | Gateway on the Mac (Go) | All automated tests pass; not yet run against a real cmux |
-| Web client | Verified feature by feature in a browser against a fake cmux: pairing, workspace list, terminal screen, input, keys, switching terminals, approvals |
-| Native HarmonyOS app | First version written, logic covered by unit tests; **not yet compiled with the ArkTS compiler and never run on a device** (DevEco Studio is not installed on the dev machine) |
+| Web client | Verified feature by feature in a browser against a fake cmux: pairing, workspace list, terminal screen, input, keys, switching terminals, approvals, phone-width mode |
+| Native HarmonyOS app | Compiles with the ArkTS compiler of DevEco Studio 26.0.1, 43 unit tests pass, produces a signed package; **not yet run on a device or emulator** |
+
+The native app goes from source to installed in one command, `scripts/ci.sh` (see "Building from source"). It needs a person in one place only: Huawei's emulator license, and the Huawei account login used for signing.
 
 ## How it works
 
@@ -33,12 +35,13 @@ cmux's iOS app connects through a cmux account, cloud-issued pairing grants and 
 
 ## Features
 
-**First version (verified for the web client; the native app still has to be compiled)**
+**First version (verified for the web client; the native app compiles and passes its tests, but still has to run on a device)**
 
 - Pair by scanning a QR code, or by typing the token
 - Workspace list: title, unread count, pinned, last activity, preview
 - Terminal screen rendered from the character grid cmux returns, including CJK and emoji; zoom; switch between terminals
-- Send text (bracketed paste + submit) and keys such as Esc / Ctrl-C / Tab / arrows
+- "Phone width": have cmux re-lay the terminal out for the phone's width, so whole lines are visible at a readable size
+- Send text (bracketed paste + submit) and keys such as Esc / Ctrl-C / Tab / arrows / Backspace
 - Approvals: permission requests (allow once / always / all / deny), answer questions, exit plan mode
 
 **Planned**
@@ -81,8 +84,8 @@ Other commands: `status` checks that cmux answers, `pair` prints the QR code aga
 
 **Native HarmonyOS app**:
 
-1. Open the **repository root** in DevEco Studio 26.0.1, sign in with your Huawei developer account and let DevEco generate the debug signature (a signature is required to install on a device).
-2. Enable USB debugging on the phone, connect it, and run `entry`.
+1. Install DevEco Studio 26.0.1 and sign in to your Huawei developer account once: `devecocli auth login` (a signature is required to install on a device).
+2. Run `scripts/ci.sh device` from the repository root: it compiles, tests, signs and installs to the connected phone. The phone needs USB debugging on and to be connected.
 3. In the app, tap the scan button and scan the same QR code.
 
 ## Security
@@ -102,12 +105,20 @@ go test ./...     # Go tests plus the web client's JavaScript tests (needs Node)
 ./build.sh        # dist/cmux-harmony-gateway-darwin-{arm64,amd64}
 ```
 
-**Native app**: open the repository root in DevEco Studio and run. Local unit tests live in `entry/src/test` (character widths, clustering, grid model, protocol decoding, pairing link, poller).
+**Native app** (needs DevEco Studio 26.0.1; set `DEVECO_CLI_STUDIO_PATH` to its install folder):
+
+```sh
+scripts/ci.sh            # gateway tests + native compile + 43 unit tests + signed package
+scripts/ci.sh device     # the above, then install, launch, screenshot and log on a connected phone
+scripts/ci.sh emulator   # the above on a HarmonyOS 7.0 emulator (downloads the image on first use)
+```
+
+Unit tests live in `entry/src/test` (character widths, clustering, grid model, protocol decoding, pairing link, poller, phone-width grid). Signing material stays on the machine and is never committed.
 
 ## Known limitations
 
 - The terminal screen is **polled**, not pushed: cmux's local socket does not stream terminal content. It refreshes about every 0.35 s while things change and backs off to 2.5 s when idle.
-- On a wide terminal (more than about 80 columns) the phone uses a fixed font size by default and you scroll sideways; tick "fit width" to squeeze whole lines into view.
+- On a wide terminal (more than about 80 columns) the phone uses a fixed font size by default and you scroll sideways. For whole lines at a readable size, switch on "phone width": cmux re-lays that terminal out for the phone. The cost is that the terminal you are watching also becomes phone-width on the Mac while you watch it (it returns to normal a few seconds after you stop).
 - No background notifications: the page or app disconnects in the background and resumes when it comes back.
 
 ## License
