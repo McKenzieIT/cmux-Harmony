@@ -30,15 +30,18 @@
   const DAY = 24 * HOUR;
 
   // Soft keyboards cannot produce these, so they live on a key bar.
+  // Most used first: they are the ones visible without scrolling on a phone.
   const KEYS = [
-    { label: 'Esc', seq: '\u001b' },
-    { label: 'Ctrl-C', seq: '\u0003' },
-    { label: 'Tab', seq: '\t' },
     { label: '↑', seq: '\u001b[A' },
     { label: '↓', seq: '\u001b[B' },
     { label: '←', seq: '\u001b[D' },
     { label: '→', seq: '\u001b[C' },
-    { label: 'Enter', seq: '\r' }
+    { label: '⌫', seq: '\u007f' },
+    { label: 'Enter', seq: '\r' },
+    { label: 'Esc', seq: '\u001b' },
+    { label: 'Ctrl-C', seq: '\u0003' },
+    { label: 'Tab', seq: '\t' },
+    { label: 'Del', seq: '\u001b[3~' },
   ];
 
   const TEXT = {
