@@ -86,6 +86,7 @@ type Demo struct {
 	feed         []demoFeedItem
 	baseRevision int64
 	selected     string
+	created      int
 }
 
 const demoColumns = 100
@@ -142,13 +143,18 @@ func NewDemo() *Demo {
 		},
 	}
 	d.SetHostStatus(`{"mac_display_name":"McKenzie 的 Mac","mac_app_version":"0.65.2.2","terminal_fidelity":"render_grid",
-		"workspace_count":3,"capabilities":["terminal.replay.v1","terminal.render_grid.v1","terminal.render_grid.screen_anchor.v1","terminal.shared_sizing.v1","feed.v1","events.v1"]}`)
+		"workspace_count":3,"capabilities":["terminal.replay.v1","terminal.render_grid.v1","terminal.render_grid.screen_anchor.v1","terminal.shared_sizing.v1","feed.v1","events.v1",
+		"workspace.actions.v1","workspace.metadata.v1","workspace.close.v1"]}`)
 
 	d.On("mobile.workspace.list", func(_ Request, reply ReplyFunc) { reply(true, d.workspaceList(), "", "") })
 	d.On("mobile.terminal.replay", d.replay)
 	d.On("mobile.terminal.input", d.input)
 	d.On("mobile.terminal.paste", d.paste)
 	d.On("workspace.select", d.selectWorkspace)
+	d.On("workspace.create", d.createWorkspace)
+	d.On("workspace.close", d.closeWorkspace)
+	d.On("workspace.rename", d.renameWorkspace)
+	d.On("workspace.action", d.workspaceAction)
 	d.On("feed.list", func(_ Request, reply ReplyFunc) { reply(true, d.feedList(), "", "") })
 	d.On("feed.permission.reply", func(req Request, reply ReplyFunc) { d.resolve(req, reply) })
 	d.On("feed.question.reply", func(req Request, reply ReplyFunc) { d.resolve(req, reply) })
@@ -295,6 +301,140 @@ func (d *Demo) selectWorkspace(req Request, reply ReplyFunc) {
 	}
 	d.mu.Unlock()
 	reply(true, map[string]bool{"selected": true}, "", "")
+}
+
+// createWorkspace handles workspace.create: params title, working_directory
+// (or cwd) and focus, as in cmux v0.65.2.2. The new workspace gets one zsh
+// terminal; with focus it is also selected, the way cmux would focus it.
+func (d *Demo) createWorkspace(req Request, reply ReplyFunc) {
+	var p struct {
+		Title            string `json:"title"`
+		WorkingDirectory string `json:"working_directory"`
+		Cwd              string `json:"cwd"`
+		Focus            bool   `json:"focus"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	directory := p.WorkingDirectory
+	if directory == "" {
+		directory = p.Cwd
+	}
+	d.mu.Lock()
+	d.created++
+	id := fmt.Sprintf("ws-created-%d", d.created)
+	term := &demoTerminal{
+		surfaceID: fmt.Sprintf("surf-created-%d", d.created),
+		title:     "zsh", heading: p.Title, body: zshBody(),
+	}
+	d.terminals[term.surfaceID] = term
+	ws := &demoWorkspace{
+		id: id, title: p.Title, directory: directory,
+		lastActive: time.Now(),
+		terminals:  []*demoTerminal{term},
+	}
+	d.workspaces = append(d.workspaces, ws)
+	if p.Focus {
+		d.selected = id
+	}
+	d.mu.Unlock()
+	reply(true, map[string]any{"workspace_id": id, "title": p.Title}, "", "")
+	d.EmitEvent("workspace.created", map[string]string{"workspace_id": id})
+}
+
+// closeWorkspace handles workspace.close: the workspace and its terminals are
+// gone from the list afterwards.
+func (d *Demo) closeWorkspace(req Request, reply ReplyFunc) {
+	var p struct {
+		WorkspaceID string `json:"workspace_id"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	d.mu.Lock()
+	kept := d.workspaces[:0]
+	found := false
+	for _, ws := range d.workspaces {
+		if ws.id == p.WorkspaceID {
+			found = true
+			for _, t := range ws.terminals {
+				delete(d.terminals, t.surfaceID)
+			}
+			continue
+		}
+		kept = append(kept, ws)
+	}
+	d.workspaces = kept
+	if d.selected == p.WorkspaceID {
+		d.selected = ""
+		if len(d.workspaces) > 0 {
+			d.selected = d.workspaces[0].id
+		}
+	}
+	d.mu.Unlock()
+	if !found {
+		reply(false, nil, "not_found", "no such workspace")
+		return
+	}
+	reply(true, map[string]bool{"closed": true}, "", "")
+	d.EmitEvent("workspace.closed", map[string]string{"workspace_id": p.WorkspaceID})
+}
+
+// renameWorkspace handles workspace.rename.
+func (d *Demo) renameWorkspace(req Request, reply ReplyFunc) {
+	var p struct {
+		WorkspaceID string `json:"workspace_id"`
+		Title       string `json:"title"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	d.mu.Lock()
+	var target *demoWorkspace
+	for _, ws := range d.workspaces {
+		if ws.id == p.WorkspaceID {
+			target = ws
+		}
+	}
+	if target == nil {
+		d.mu.Unlock()
+		reply(false, nil, "not_found", "no such workspace")
+		return
+	}
+	target.title = p.Title
+	d.mu.Unlock()
+	reply(true, map[string]any{"workspace_id": p.WorkspaceID, "title": p.Title}, "", "")
+	d.EmitEvent("workspace.renamed", map[string]string{"workspace_id": p.WorkspaceID, "title": p.Title})
+}
+
+// workspaceAction handles workspace.action with the actions the clients use.
+func (d *Demo) workspaceAction(req Request, reply ReplyFunc) {
+	var p struct {
+		WorkspaceID string `json:"workspace_id"`
+		Action      string `json:"action"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	d.mu.Lock()
+	var target *demoWorkspace
+	for _, ws := range d.workspaces {
+		if ws.id == p.WorkspaceID {
+			target = ws
+		}
+	}
+	if target == nil {
+		d.mu.Unlock()
+		reply(false, nil, "not_found", "no such workspace")
+		return
+	}
+	switch p.Action {
+	case "pin":
+		target.pinned = true
+	case "unpin":
+		target.pinned = false
+	case "mark_read":
+		target.unread = 0
+	default:
+		d.mu.Unlock()
+		reply(false, nil, "unknown_action", fmt.Sprintf("action %q is not supported", p.Action))
+		return
+	}
+	d.mu.Unlock()
+	reply(true, map[string]any{"workspace_id": p.WorkspaceID, "action": p.Action}, "", "")
+	d.EmitEvent("workspace.action", map[string]string{"workspace_id": p.WorkspaceID, "action": p.Action})
 }
 
 func (d *Demo) terminal(req Request) *demoTerminal {

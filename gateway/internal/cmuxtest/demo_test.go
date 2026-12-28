@@ -229,3 +229,143 @@ func TestDemoSharedSizing(t *testing.T) {
 		t.Fatalf("after the report expired the grid should be %d columns, got %v", demoColumns, cols)
 	}
 }
+
+// workspaceCall invokes one of the demo's workspace.* handlers with params and
+// returns the ok flag, the result and the error code.
+func workspaceCall(t *testing.T, handler Handler, params map[string]any) (bool, map[string]any, string) {
+	t.Helper()
+	encoded, err := json.Marshal(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ok bool
+	var result map[string]any
+	var code string
+	handler(Request{Params: encoded}, func(o bool, res any, c, _ string) {
+		ok = o
+		if res != nil {
+			result, _ = res.(map[string]any)
+		}
+		code = c
+	})
+	return ok, result, code
+}
+
+// demoTitles lists the workspace titles in list order.
+func demoTitles(t *testing.T, list Handler) []string {
+	t.Helper()
+	var result map[string]any
+	list(Request{Params: json.RawMessage(`null`)}, func(ok bool, res any, code, message string) {
+		if !ok {
+			t.Fatalf("workspace.list failed: %s %s", code, message)
+		}
+		result, _ = res.(map[string]any)
+	})
+	rows, _ := result["workspaces"].([]any)
+	titles := make([]string, 0, len(rows))
+	for _, r := range rows {
+		titles = append(titles, r.(map[string]any)["title"].(string))
+	}
+	return titles
+}
+
+// demoWorkspaceRow returns one workspace row from the list result by id.
+func demoWorkspaceRow(t *testing.T, list Handler, id string) map[string]any {
+	t.Helper()
+	var result map[string]any
+	list(Request{Params: json.RawMessage(`null`)}, func(ok bool, res any, code, message string) {
+		if !ok {
+			t.Fatalf("workspace.list failed: %s %s", code, message)
+		}
+		result, _ = res.(map[string]any)
+	})
+	rows, _ := result["workspaces"].([]any)
+	for _, r := range rows {
+		row := r.(map[string]any)
+		if row["id"] == id {
+			return row
+		}
+	}
+	return nil
+}
+
+// TestDemoWorkspaceActions checks the demo's workspace.create / close / rename
+// / action against its list: a created workspace shows up with a terminal that
+// replays, rename and pin change the list row, and close removes the row.
+func TestDemoWorkspaceActions(t *testing.T) {
+	d := NewDemo()
+	defer d.Close()
+	list := d.handlers["mobile.workspace.list"]
+	replay := d.handlers["mobile.terminal.replay"]
+	create := d.handlers["workspace.create"]
+	closeWs := d.handlers["workspace.close"]
+	rename := d.handlers["workspace.rename"]
+	action := d.handlers["workspace.action"]
+
+	if titles := demoTitles(t, list); len(titles) != 3 {
+		t.Fatalf("the demo starts with 3 workspaces, got %v", titles)
+	}
+
+	ok, res, code := workspaceCall(t, create, map[string]any{"title": "新玩具", "working_directory": "~/work/new", "focus": false})
+	if !ok || code != "" {
+		t.Fatalf("create failed: ok=%v code=%s", ok, code)
+	}
+	id, _ := res["workspace_id"].(string)
+	if id == "" {
+		t.Fatalf("create should return workspace_id, got %v", res)
+	}
+	row := demoWorkspaceRow(t, list, id)
+	if row == nil || row["title"] != "新玩具" || row["current_directory"] != "~/work/new" {
+		t.Fatalf("created workspace is not in the list: %v", row)
+	}
+	terms, _ := row["terminals"].([]any)
+	if len(terms) != 1 {
+		t.Fatalf("created workspace should have one terminal, got %v", terms)
+	}
+	surface := terms[0].(map[string]any)["surface_id"].(string)
+	grid := replayGrid(t, replay, surface, nil)
+	if grid["columns"] != demoColumns {
+		t.Fatalf("the created terminal should replay, got %v", grid)
+	}
+
+	// Focusing selects it; without focus the selection stays.
+	if ok, _, code = workspaceCall(t, create, map[string]any{"title": "焦点", "cwd": "~/work/focus", "focus": true}); !ok {
+		t.Fatalf("create with focus failed: %s", code)
+	}
+	if row := demoWorkspaceRow(t, list, "ws-created-2"); row == nil || row["is_selected"] != true {
+		t.Fatalf("create with focus should select the workspace, got %v", row)
+	}
+
+	if ok, _, code = workspaceCall(t, rename, map[string]any{"workspace_id": id, "title": "改名后"}); !ok {
+		t.Fatalf("rename failed: %s", code)
+	}
+	if row := demoWorkspaceRow(t, list, id); row["title"] != "改名后" {
+		t.Fatalf("rename should change the title, got %v", row["title"])
+	}
+
+	if ok, _, code = workspaceCall(t, action, map[string]any{"workspace_id": id, "action": "pin"}); !ok {
+		t.Fatalf("pin failed: %s", code)
+	}
+	if row := demoWorkspaceRow(t, list, id); row["is_pinned"] != true {
+		t.Fatalf("pin should set is_pinned, got %v", row["is_pinned"])
+	}
+	if ok, _, code = workspaceCall(t, action, map[string]any{"workspace_id": id, "action": "unpin"}); !ok {
+		t.Fatalf("unpin failed: %s", code)
+	}
+	if row := demoWorkspaceRow(t, list, id); row["is_pinned"] != false {
+		t.Fatalf("unpin should clear is_pinned, got %v", row["is_pinned"])
+	}
+	if ok, _, code = workspaceCall(t, action, map[string]any{"workspace_id": id, "action": "set_color"}); ok || code != "unknown_action" {
+		t.Fatalf("an unknown action should fail with unknown_action, got ok=%v code=%s", ok, code)
+	}
+
+	if ok, _, code = workspaceCall(t, closeWs, map[string]any{"workspace_id": id}); !ok {
+		t.Fatalf("close failed: %s", code)
+	}
+	if row := demoWorkspaceRow(t, list, id); row != nil {
+		t.Fatalf("closed workspace should leave the list, got %v", row)
+	}
+	if ok, _, code = workspaceCall(t, closeWs, map[string]any{"workspace_id": id}); ok || code != "not_found" {
+		t.Fatalf("closing again should fail with not_found, got ok=%v code=%s", ok, code)
+	}
+}
