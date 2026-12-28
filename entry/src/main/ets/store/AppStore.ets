@@ -22,6 +22,9 @@ const TOAST_MS: number = 2500;
 
 /** Capabilities that change how the app talks to cmux. */
 export const CAP_SCREEN_ANCHOR: string = 'terminal.render_grid.screen_anchor.v1';
+export const CAP_WORKSPACE_ACTIONS: string = 'workspace.actions.v1';
+export const CAP_WORKSPACE_METADATA: string = 'workspace.metadata.v1';
+export const CAP_WORKSPACE_CLOSE: string = 'workspace.close.v1';
 
 /**
  * The single observable state of the app: pairing, connection, the workspace
@@ -104,6 +107,30 @@ export class AppStore {
   get screenAnchor(): boolean {
     const host = this.host;
     return host !== null && host.capabilities.indexOf(CAP_SCREEN_ANCHOR) >= 0;
+  }
+
+  /**
+   * Workspace actions, gated the same way the official iOS client gates them:
+   * pin/unpin need workspace.actions.v1, rename also needs metadata, close
+   * needs workspace.close.v1.
+   */
+  get canWorkspaceAction(): boolean {
+    const host = this.host;
+    return host !== null && host.capabilities.indexOf(CAP_WORKSPACE_ACTIONS) >= 0;
+  }
+
+  get canRenameWorkspace(): boolean {
+    const host = this.host;
+    return this.canWorkspaceAction && host !== null && host.capabilities.indexOf(CAP_WORKSPACE_METADATA) >= 0;
+  }
+
+  get canCloseWorkspace(): boolean {
+    const host = this.host;
+    return host !== null && host.capabilities.indexOf(CAP_WORKSPACE_CLOSE) >= 0;
+  }
+
+  get canManageWorkspaces(): boolean {
+    return this.canWorkspaceAction || this.canCloseWorkspace;
   }
 
   get ready(): boolean {
@@ -251,6 +278,54 @@ export class AppStore {
         }
       });
     }
+  }
+
+  /** Creates a workspace with one terminal in the Mac's home directory. */
+  async createWorkspace(title: string): Promise<boolean> {
+    const res = await this.api.createWorkspace(title, '~');
+    if (res.ok) {
+      this.workspacePoller.kick();
+    } else {
+      this.showToast(describeError(res));
+    }
+    return res.ok;
+  }
+
+  /** Ends the workspace and its terminals on the Mac. */
+  async closeWorkspace(workspaceId: string): Promise<boolean> {
+    const res = await this.api.closeWorkspace(workspaceId);
+    if (res.ok) {
+      if (this.openedWorkspaceId === workspaceId) {
+        this.openedWorkspaceId = '';
+        this.openedSurfaceId = '';
+        this.openedTitle = '';
+      }
+      this.workspacePoller.kick();
+    } else {
+      this.showToast(describeError(res));
+    }
+    return res.ok;
+  }
+
+  async renameWorkspace(workspaceId: string, title: string): Promise<boolean> {
+    const res = await this.api.renameWorkspace(workspaceId, title);
+    if (res.ok) {
+      this.workspacePoller.kick();
+    } else {
+      this.showToast(describeError(res));
+    }
+    return res.ok;
+  }
+
+  /** action: pin | unpin | mark_read | … */
+  async workspaceAction(workspaceId: string, action: string): Promise<boolean> {
+    const res = await this.api.workspaceAction(workspaceId, action);
+    if (res.ok) {
+      this.workspacePoller.kick();
+    } else {
+      this.showToast(describeError(res));
+    }
+    return res.ok;
   }
 
   /** Sends text as a bracketed paste; with submit the agent gets a return key too. */

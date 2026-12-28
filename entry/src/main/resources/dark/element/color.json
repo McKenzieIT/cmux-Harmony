@@ -51,6 +51,10 @@
     {
       "name": "status_bad",
       "value": "#FF6B6B"
+    },
+    {
+      "name": "scrim",
+      "value": "#8C080A0E"
     }
   ]
 }

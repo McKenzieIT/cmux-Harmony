@@ -50,6 +50,22 @@ interface WorkspaceIdParams {
   workspace_id: string;
 }
 
+interface WorkspaceTitleParams {
+  workspace_id: string;
+  title: string;
+}
+
+interface WorkspaceCreateParams {
+  title: string;
+  working_directory: string;
+  focus: boolean;
+}
+
+interface WorkspaceActionParams {
+  workspace_id: string;
+  action: string;
+}
+
 /**
  * Typed wrappers for the cmux control-socket methods this app uses. Everything
  * goes through the gateway, which relays to the Mac untouched.
@@ -131,5 +147,32 @@ export class CmuxApi {
   selectWorkspace(workspaceId: string): Promise<RpcResult> {
     const params: WorkspaceIdParams = { workspace_id: workspaceId };
     return this.conn.request('workspace.select', params);
+  }
+
+  /** Creates a workspace with one terminal in the Mac's home directory. */
+  createWorkspace(title: string, workingDirectory: string): Promise<RpcResult> {
+    const params: WorkspaceCreateParams = {
+      title: title,
+      working_directory: workingDirectory,
+      focus: false
+    };
+    return this.conn.request('workspace.create', params);
+  }
+
+  /** Ends the workspace and its terminals on the Mac. */
+  closeWorkspace(workspaceId: string): Promise<RpcResult> {
+    const params: WorkspaceIdParams = { workspace_id: workspaceId };
+    return this.conn.request('workspace.close', params);
+  }
+
+  renameWorkspace(workspaceId: string, title: string): Promise<RpcResult> {
+    const params: WorkspaceTitleParams = { workspace_id: workspaceId, title: title };
+    return this.conn.request('workspace.rename', params);
+  }
+
+  /** action: pin | unpin | mark_read | … (workspace.actions.v1). */
+  workspaceAction(workspaceId: string, action: string): Promise<RpcResult> {
+    const params: WorkspaceActionParams = { workspace_id: workspaceId, action: action };
+    return this.conn.request('workspace.action', params);
   }
 }

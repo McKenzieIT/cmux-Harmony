@@ -51,6 +51,10 @@
     {
       "name": "status_bad",
       "value": "#D93025"
+    },
+    {
+      "name": "scrim",
+      "value": "#59000000"
     }
   ]
 }

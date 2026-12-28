@@ -18,7 +18,11 @@ const EMPTY_WORKSPACE: Workspace = {
 @ComponentV2
 export struct WorkspaceRow {
   @Param ws: Workspace = EMPTY_WORKSPACE;
+  /** Whether the ⋯ menu is offered; the parent decides from the capabilities. */
+  @Param menuEnabled: boolean = false;
   @Event onTap: () => void = (): void => {
+  };
+  @Event onMenu: () => void = (): void => {
   };
 
   build() {
@@ -64,6 +68,18 @@ export struct WorkspaceRow {
           .constraintSize({ minWidth: 18 })
           .padding({ left: 5, right: 5 })
           .textAlign(TextAlign.Center)
+      }
+      if (this.menuEnabled) {
+        Text('⋯')
+          .fontSize(18)
+          .fontColor($r('app.color.text_secondary'))
+          .width(32)
+          .height(32)
+          .textAlign(TextAlign.Center)
+          .borderRadius(8)
+          .onClick(() => {
+            this.onMenu();
+          })
       }
       Text('›')
         .fontSize(22)

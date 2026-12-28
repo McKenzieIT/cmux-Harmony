@@ -71,6 +71,16 @@
     { "name": "time_minutes_ago", "value": "%d min ago" },
     { "name": "time_hours_ago", "value": "%d h ago" },
     { "name": "time_days_ago", "value": "%d d ago" },
-    { "name": "time_inactive", "value": "inactive" }
+    { "name": "time_inactive", "value": "inactive" },
+    { "name": "ws_new", "value": "New workspace" },
+    { "name": "ws_name_hint", "value": "Workspace name" },
+    { "name": "ws_pin", "value": "Pin" },
+    { "name": "ws_unpin", "value": "Unpin" },
+    { "name": "ws_rename", "value": "Rename" },
+    { "name": "ws_close", "value": "Close workspace" },
+    { "name": "ws_close_confirm", "value": "Closing ends this workspace and its terminals on the Mac." },
+    { "name": "ws_name_required", "value": "The name cannot be empty" },
+    { "name": "ws_create", "value": "Create" },
+    { "name": "ws_ok", "value": "OK" }
   ]
 }

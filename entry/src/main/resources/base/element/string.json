@@ -71,6 +71,16 @@
     { "name": "time_minutes_ago", "value": "%d 分钟前" },
     { "name": "time_hours_ago", "value": "%d 小时前" },
     { "name": "time_days_ago", "value": "%d 天前" },
-    { "name": "time_inactive", "value": "不活跃" }
+    { "name": "time_inactive", "value": "不活跃" },
+    { "name": "ws_new", "value": "新建工作区" },
+    { "name": "ws_name_hint", "value": "工作区名称" },
+    { "name": "ws_pin", "value": "置顶" },
+    { "name": "ws_unpin", "value": "取消置顶" },
+    { "name": "ws_rename", "value": "重命名" },
+    { "name": "ws_close", "value": "关闭工作区" },
+    { "name": "ws_close_confirm", "value": "关闭后这个工作区及其终端会在 Mac 上结束。" },
+    { "name": "ws_name_required", "value": "名称不能为空" },
+    { "name": "ws_create", "value": "创建" },
+    { "name": "ws_ok", "value": "确定" }
   ]
 }

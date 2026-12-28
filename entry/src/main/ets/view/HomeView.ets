@@ -7,13 +7,22 @@ import { WorkspaceRow } from '../component/WorkspaceRow';
 
 /**
  * The workspace list, shown once a Mac is paired. Tapping a workspace opens
- * its terminal; the header carries connection state and the approvals entry.
+ * its terminal; the ⋯ menu of a row and the create button manage workspaces
+ * (what is offered follows the Mac's capabilities).
  */
 @ComponentV2
 export struct HomeView {
   private store: AppStore = AppStore.instance;
   @Param stack: NavPathStack = new NavPathStack();
   @Local refreshing: boolean = false;
+  /** The workspace whose action sheet is open, or null. */
+  @Local menuWs: Workspace | null = null;
+  /** '' | 'create' | 'rename': which name editor is open. */
+  @Local editorMode: string = '';
+  @Local editorWsId: string = '';
+  @Local editorText: string = '';
+  @Local editorError: string = '';
+  @Local editorSending: boolean = false;
 
   private statusLabel(): Resource {
     if (this.store.connState === ConnState.Connected) {
@@ -68,6 +77,63 @@ export struct HomeView {
         }
       }
     });
+  }
+
+  private confirmClose(ws: Workspace): void {
+    this.getUIContext().showAlertDialog({
+      title: ws.title !== '' ? ws.title : ws.currentDirectory,
+      message: RES.string('ws_close_confirm'),
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      primaryButton: {
+        value: RES.string('home_cancel'),
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: RES.string('ws_close'),
+        fontColor: $r('app.color.danger'),
+        action: () => {
+          this.store.closeWorkspace(ws.id);
+        }
+      }
+    });
+  }
+
+  private openEditor(mode: string, ws: Workspace | null): void {
+    this.editorMode = mode;
+    this.editorWsId = ws !== null ? ws.id : '';
+    this.editorText = mode === 'rename' && ws !== null ? ws.title : '';
+    this.editorError = '';
+  }
+
+  private async confirmEditor(): Promise<void> {
+    const title = this.editorText.trim();
+    if (title === '') {
+      this.editorError = RES.string('ws_name_required');
+      return;
+    }
+    this.editorSending = true;
+    try {
+      if (this.editorMode === 'create') {
+        if (await this.store.createWorkspace(title)) {
+          this.editorMode = '';
+        }
+      } else if (this.editorMode === 'rename') {
+        if (await this.store.renameWorkspace(this.editorWsId, title)) {
+          this.editorMode = '';
+        }
+      }
+    } finally {
+      this.editorSending = false;
+    }
+  }
+
+  private menuTitle(): string {
+    if (this.menuWs === null) {
+      return '';
+    }
+    return this.menuWs.title !== '' ? this.menuWs.title : this.menuWs.currentDirectory;
   }
 
   @Builder
@@ -130,51 +196,216 @@ export struct HomeView {
     .alignItems(VerticalAlign.Center)
   }
 
-  build() {
-    Column() {
-      this.header()
-      if (this.store.connState === ConnState.Connected && !this.store.upstream.rpcConnected) {
-        Text(this.store.upstream.refused ? $r('app.string.state_refused') : $r('app.string.state_upstream_down'))
-          .fontSize(12)
-          .fontColor($r('app.color.text_primary'))
-          .backgroundColor($r('app.color.surface'))
-          .borderRadius(8)
-          .margin({ left: 12, right: 12, top: 8 })
-          .padding(12)
-          .alignSelf(ItemAlign.Stretch)
-      }
-      Refresh({ refreshing: this.refreshing!! }) {
-        if (this.store.workspaces.length === 0) {
-          Column() {
-            Text($r('app.string.home_empty'))
-              .fontSize(14)
-              .fontColor($r('app.color.text_secondary'))
-          }
-          .width('100%')
-          .padding(32)
-        } else {
-          List() {
-            ForEach(this.store.workspaces, (ws: Workspace) => {
-              ListItem() {
-                WorkspaceRow({
-                  ws: ws,
-                  onTap: (): void => this.openWorkspace(ws)
-                })
-              }
-            }, (ws: Workspace): string => ws.id)
-          }
-          .width('100%')
-          .scrollBar(BarState.Off)
-          .divider({ strokeWidth: 0.5, color: $r('app.color.border') })
-        }
-      }
-      .layoutWeight(1)
-      .onRefreshing(() => {
-        this.refresh();
+  @Builder
+  sheetButton(label: Resource, danger: boolean, action: () => void) {
+    Button(label, { type: ButtonType.Capsule })
+      .height(44)
+      .fontSize(15)
+      .fontColor(danger ? $r('app.color.danger') : $r('app.color.text_primary'))
+      .backgroundColor(danger ? Color.Transparent : $r('app.color.background'))
+      .width('100%')
+      .onClick(() => {
+        action();
       })
+  }
+
+  /** The bottom action sheet: pin, rename, close — what the Mac allows. */
+  @Builder
+  sheetOverlay() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor($r('app.color.scrim'))
+        .onClick(() => {
+          this.menuWs = null;
+        })
+      Column({ space: 10 }) {
+        Text(this.menuTitle())
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+          .textAlign(TextAlign.Center)
+        if (this.menuWs !== null && this.store.canWorkspaceAction) {
+          this.sheetButton(this.menuWs.isPinned ? $r('app.string.ws_unpin') : $r('app.string.ws_pin'), false,
+            (): void => {
+              const ws = this.menuWs;
+              this.menuWs = null;
+              if (ws !== null) {
+                this.store.workspaceAction(ws.id, ws.isPinned ? 'unpin' : 'pin');
+              }
+            })
+        }
+        if (this.store.canRenameWorkspace) {
+          this.sheetButton($r('app.string.ws_rename'), false, (): void => {
+            const ws = this.menuWs;
+            this.menuWs = null;
+            this.openEditor('rename', ws);
+          })
+        }
+        if (this.store.canCloseWorkspace) {
+          this.sheetButton($r('app.string.ws_close'), true, (): void => {
+            const ws = this.menuWs;
+            this.menuWs = null;
+            if (ws !== null) {
+              this.confirmClose(ws);
+            }
+          })
+        }
+        this.sheetButton($r('app.string.home_cancel'), false, (): void => {
+          this.menuWs = null;
+        })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 18, bottom: 20 })
+      .backgroundColor($r('app.color.surface'))
+      .borderRadius({ topLeft: 16, topRight: 16 })
+      .alignItems(HorizontalAlign.Start)
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('app.color.background'))
+  }
+
+  /** The name editor: create and rename share it. */
+  @Builder
+  editorOverlay() {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor($r('app.color.scrim'))
+        .onClick(() => {
+          this.editorMode = '';
+        })
+      Column({ space: 12 }) {
+        Text(this.editorMode === 'create' ? $r('app.string.ws_new') : $r('app.string.ws_rename'))
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+          .width('100%')
+          .textAlign(TextAlign.Center)
+        TextInput({ text: this.editorText, placeholder: $r('app.string.ws_name_hint') })
+          .height(44)
+          .fontSize(15)
+          .defaultFocus(true)
+          .onChange((value: string) => {
+            this.editorText = value;
+          })
+          .onSubmit(() => {
+            this.confirmEditor();
+          })
+        if (this.editorError !== '') {
+          Text(this.editorError)
+            .fontSize(12)
+            .fontColor($r('app.color.danger'))
+            .width('100%')
+        }
+        Row({ space: 10 }) {
+          Button($r('app.string.home_cancel'), { type: ButtonType.Capsule })
+            .height(40)
+            .fontSize(14)
+            .fontColor($r('app.color.text_primary'))
+            .backgroundColor($r('app.color.background'))
+            .layoutWeight(1)
+            .onClick(() => {
+              this.editorMode = '';
+            })
+          Button(this.editorMode === 'create' ? $r('app.string.ws_create') : $r('app.string.ws_ok'),
+          { type: ButtonType.Capsule })
+            .height(40)
+            .fontSize(14)
+            .fontColor($r('app.color.on_accent'))
+            .backgroundColor($r('app.color.accent'))
+            .layoutWeight(1)
+            .enabled(!this.editorSending)
+            .onClick(() => {
+              this.confirmEditor();
+            })
+        }
+        .width('100%')
+      }
+      .padding(16)
+      .margin({ left: 24, right: 24 })
+      .backgroundColor($r('app.color.surface'))
+      .borderRadius(16)
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  build() {
+    Stack() {
+      Column() {
+        this.header()
+        if (this.store.connState === ConnState.Connected && !this.store.upstream.rpcConnected) {
+          Text(this.store.upstream.refused ? $r('app.string.state_refused') : $r('app.string.state_upstream_down'))
+            .fontSize(12)
+            .fontColor($r('app.color.text_primary'))
+            .backgroundColor($r('app.color.surface'))
+            .borderRadius(8)
+            .margin({ left: 12, right: 12, top: 8 })
+            .padding(12)
+            .alignSelf(ItemAlign.Stretch)
+        }
+        Refresh({ refreshing: this.refreshing!! }) {
+          if (this.store.workspaces.length === 0) {
+            Column() {
+              Text($r('app.string.home_empty'))
+                .fontSize(14)
+                .fontColor($r('app.color.text_secondary'))
+            }
+            .width('100%')
+            .padding(32)
+          } else {
+            List() {
+              ForEach(this.store.workspaces, (ws: Workspace) => {
+                ListItem() {
+                  WorkspaceRow({
+                    ws: ws,
+                    onTap: (): void => this.openWorkspace(ws),
+                    menuEnabled: this.store.canManageWorkspaces,
+                    onMenu: (): void => {
+                      this.menuWs = ws;
+                    }
+                  })
+                }
+              }, (ws: Workspace): string => ws.id)
+            }
+            .width('100%')
+            .scrollBar(BarState.Off)
+            .divider({ strokeWidth: 0.5, color: $r('app.color.border') })
+          }
+        }
+        .layoutWeight(1)
+        .onRefreshing(() => {
+          this.refresh();
+        })
+        if (this.store.ready) {
+          Button($r('app.string.ws_new'), { type: ButtonType.Capsule })
+            .height(42)
+            .fontSize(15)
+            .fontColor($r('app.color.on_accent'))
+            .backgroundColor($r('app.color.accent'))
+            .margin({ top: 8, bottom: 16 })
+            .onClick(() => {
+              this.openEditor('create', null);
+            })
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor($r('app.color.background'))
+      if (this.editorMode !== '') {
+        this.editorOverlay()
+      }
+      if (this.menuWs !== null) {
+        this.sheetOverlay()
+      }
+    }
+    .width('100%')
+    .height('100%')
   }
 }
