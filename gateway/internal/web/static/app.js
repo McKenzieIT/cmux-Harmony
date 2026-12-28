@@ -1128,8 +1128,9 @@
         dialogError(TEXT.nameRequired);
         return;
       }
+      const wsId = dialogWsId;
       closeDialog();
-      await workspaceRequest('workspace.rename', { workspace_id: dialogWsId, title: title });
+      await workspaceRequest('workspace.rename', { workspace_id: wsId, title: title });
     } else {
       const wsId = dialogWsId;
       closeDialog();
