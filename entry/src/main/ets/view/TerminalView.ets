@@ -1,4 +1,5 @@
-import { display } from '@kit.ArkUI';
+import { display, MeasureOptions } from '@kit.ArkUI';
+import { Log } from '../common/Logger';
 import { PeriodicPoller } from '../core/Poller';
 import { ApplyResult, GridModel } from '../core/terminal/GridModel';
 import { PlacedCluster, layoutSpan } from '../core/terminal/Cluster';
@@ -74,8 +75,9 @@ export struct TerminalView {
   @Local cellH: number = 17;
   @Local canvasW: number = 1;
   @Local canvasH: number = 1;
-  @Local viewW: number = 360;
-  @Local viewH: number = 640;
+  /** Size of the terminal view; 0 until the Scroll has been laid out. */
+  @Local viewW: number = 0;
+  @Local viewH: number = 0;
   @Local status: string = '';
   @Local loading: boolean = true;
   /** Identifies this device's size reports to cmux. */
@@ -141,14 +143,35 @@ export struct TerminalView {
     return `${prefix}${physical}px ${FONT_FAMILY}`;
   }
 
-  /** Pixel size of one terminal cell at the user's chosen font size. */
+  /** Pixel size of one terminal cell, in vp, at the user's chosen font size. */
   private fixedCells(): CellSize {
-    this.ctx.font = this.font(this.store.fontSize, false, false);
     const size: CellSize = {
-      width: Math.max(4, Math.ceil(this.ctx.measureText('M').width)),
+      width: Math.max(4, Math.ceil(this.measureM() / this.density)),
       height: Math.round(this.store.fontSize * 1.35)
     };
     return size;
+  }
+
+  /**
+   * Advance of "M" at the current font, in physical px. Measured through the
+   * UI context rather than the canvas: the canvas does not exist until its
+   * size is known, and its context measures nothing before that.
+   */
+  private measureM(): number {
+    try {
+      const options: MeasureOptions = {
+        textContent: 'M',
+        fontSize: '' + this.store.fontSize + 'vp',
+        fontFamily: FONT_FAMILY
+      };
+      const width: number = this.getUIContext().getMeasureUtils().measureText(options);
+      if (width > 0) {
+        return width;
+      }
+    } catch (e) {
+      // Estimated below instead.
+    }
+    return this.store.fontSize * 0.6 * this.density;
   }
 
   /** One poll: fetch the grid, apply it, repaint, and report the next delay. */
@@ -163,6 +186,12 @@ export struct TerminalView {
       this.status = RES.string('terminal_offline');
       this.loading = false;
       return 1000;
+    }
+    if (this.viewW === 0 || this.viewH === 0) {
+      // Not laid out yet. A size report or a layout for a guessed size would
+      // only have to be undone (and cmux would reflow the terminal for it).
+      // The size arrives within a frame or two.
+      return 150;
     }
     const started = Date.now();
     const res = await this.store.apiRef.replay(surfaceId, this.anchorScreen, this.viewportReport());
@@ -271,6 +300,16 @@ export struct TerminalView {
       return this.canvasH - offset.yOffset <= viewH + this.cellH;
     } catch (e) {
       return true;
+    }
+  }
+
+  /**
+   * The canvas is expected to be exactly as large as the grid. If a container
+   * stretches it, the picture is scaled out of shape, so that is logged.
+   */
+  private checkCanvasSize(width: number, height: number): void {
+    if (Math.abs(width - this.canvasW) > 1 || Math.abs(height - this.canvasH) > 1) {
+      Log.warn('canvas laid out as ' + width + 'x' + height + ' instead of ' + this.canvasW + 'x' + this.canvasH);
     }
   }
 
@@ -564,12 +603,19 @@ export struct TerminalView {
 
         Stack({ alignContent: Alignment.Center }) {
           Scroll(this.scroller) {
-            Canvas(this.ctx)
-              .width(this.canvasW)
-              .height(this.canvasH)
-              .onReady(() => {
-                this.draw();
-              })
+            // Created once its size is known (1x1 is only the placeholder), so
+            // the canvas never has to grow from nothing.
+            if (this.canvasW > 1) {
+              Canvas(this.ctx)
+                .width(this.canvasW)
+                .height(this.canvasH)
+                .onReady(() => {
+                  this.draw();
+                })
+                .onAreaChange((_oldValue: Area, newValue: Area) => {
+                  this.checkCanvasSize(Number(newValue.width), Number(newValue.height));
+                })
+            }
           }
           .width('100%')
           .height('100%')
