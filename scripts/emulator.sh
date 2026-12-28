@@ -29,7 +29,9 @@ image_downloaded() {
 wait_for_device() {
   echo "==> waiting for the emulator to boot"
   local waited=0
-  until devecocli device list 2>&1 | clean | grep -qv -E "^- Querying|No active devices|^\s*$"; do
+  # Wait for this emulator by name: with a real phone attached as well, any
+  # other check would take the phone for the emulator.
+  until emulators | grep -q "^$name *running"; do
     sleep 5
     waited=$((waited + 5))
     if [ "$waited" -ge 600 ]; then
@@ -39,7 +41,7 @@ wait_for_device() {
     fi
   done
   echo "device ready after ${waited}s:"
-  devecocli device list 2>&1 | clean | sed '/^- Querying/d'
+  emulators
 }
 
 case "${1:-start}" in

@@ -17,7 +17,7 @@ Both do the same thing: see the workspaces and terminal screens of the cmux on y
 | --- | --- |
 | Gateway on the Mac (Go) | All automated tests pass; not yet run against a real cmux |
 | Web client | Verified feature by feature in a browser against a fake cmux: pairing, workspace list, terminal screen, input, keys, switching terminals, approvals, phone-width mode |
-| Native HarmonyOS app | Verified feature by feature on a HarmonyOS 7.0 emulator against a fake cmux: pairing (typed in, kept across relaunches), workspace list, terminal screen, keys, input with the soft keyboard, switching terminals, approvals, phone-width mode, unpairing, the scan screen; 44 unit tests pass. **Not yet run on a real phone** |
+| Native HarmonyOS app | Verified feature by feature on a HarmonyOS 7.0 emulator against a fake cmux: pairing (typed in, kept across relaunches), workspace list, terminal screen, keys, input with the soft keyboard, switching terminals, approvals, phone-width mode, unpairing, the scan screen; 44 unit tests pass. On a HarmonyOS 7.0 phone (HUAWEI Pura 80 Ultra) install, pairing, the workspace list and the terminal screen were checked |
 
 The native app goes from source to installed in one command, `scripts/ci.sh` (see "Building from source"). It needs a person in one place only: Huawei's emulator license, and the Huawei account login used for signing.
 
@@ -35,7 +35,7 @@ cmux's iOS app connects through a cmux account, cloud-issued pairing grants and 
 
 ## Features
 
-**First version (web client verified in a browser, native app on a HarmonyOS 7.0 emulator; neither has met a real phone or a real cmux yet)**
+**First version (web client verified in a browser, native app on a HarmonyOS 7.0 emulator and a real phone; neither has met a real cmux yet)**
 
 - Pair by scanning a QR code, or by typing the token
 - Workspace list: title, unread count, pinned, last activity, preview

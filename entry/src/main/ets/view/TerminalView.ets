@@ -42,6 +42,8 @@ const MAX_FONT: number = 30;
 const CELL_ASPECT: number = 2.1;
 /** Below this cell width the text is too small to read on a phone. */
 const MIN_FIT_CELL: number = 5;
+/** Space between the grid and the screen edges, so the first and last column are not clipped. */
+const EDGE_PAD: number = 6;
 
 /**
  * The terminal page. It polls mobile.terminal.replay for the open surface and
@@ -117,8 +119,13 @@ export struct TerminalView {
       return null;
     }
     const cells: CellSize = this.fixedCells();
-    const grid: PhoneGrid = phoneGrid(this.viewW, this.viewH, cells.width, cells.height);
+    const grid: PhoneGrid = phoneGrid(this.gridWidth(), this.viewH, cells.width, cells.height);
     return viewportReport(this.clientId, grid, 'cmux Harmony');
+  }
+
+  /** Width the grid may fill: the view minus the padding on both sides. */
+  private gridWidth(): number {
+    return Math.max(100, this.viewW - 2 * EDGE_PAD);
   }
 
   /** The canvas font for a size given in vp (see density). */
@@ -190,7 +197,7 @@ export struct TerminalView {
       // A terminal too wide for the screen starts at a readable fixed size.
       // This only decides the starting mode: "适应宽度" stays a manual choice.
       if (wasLoading && !this.phoneWidthActive() && this.store.fitWidth &&
-        Math.floor(this.viewW / grid.columns) < MIN_FIT_CELL) {
+        Math.floor(this.gridWidth() / grid.columns) < MIN_FIT_CELL) {
         this.store.fitWidth = false;
         if (!this.store.fitHintShown) {
           this.store.fitHintShown = true;
@@ -235,7 +242,7 @@ export struct TerminalView {
       cw = cells.width;
       ch = cells.height;
     } else if (this.store.fitWidth) {
-      cw = Math.max(2, Math.floor(this.viewW / m.columns));
+      cw = Math.max(2, Math.floor(this.gridWidth() / m.columns));
       ch = Math.max(5, Math.round(cw * CELL_ASPECT));
     } else {
       const cells: CellSize = this.fixedCells();
@@ -568,6 +575,7 @@ export struct TerminalView {
           .height('100%')
           .scrollable(ScrollDirection.FREE)
           .scrollBar(BarState.Auto)
+          .padding({ left: EDGE_PAD, right: EDGE_PAD })
           .onAreaChange((oldValue: Area, newValue: Area) => {
             const w = Number(newValue.width);
             const h = Number(newValue.height);
