@@ -11,13 +11,13 @@ Both do the same thing: see the workspaces and terminal screens of the cmux on y
 
 > Not affiliated with the cmux team (Manaflow). Protocol definitions are ported from the open-source [manaflow-ai/cmux](https://github.com/manaflow-ai/cmux).
 
-**Current state (2026-12-28)**
+**Current state (2026-12-29)**
 
 | Part | State |
 | --- | --- |
 | Gateway on the Mac (Go) | All automated tests pass; not yet run against a real cmux |
-| Web client | Verified feature by feature in a browser against a fake cmux: pairing, workspace list, terminal screen, input, keys, switching terminals, approvals, phone-width mode |
-| Native HarmonyOS app | Verified feature by feature on a HarmonyOS 7.0 emulator against a fake cmux: pairing (typed in, kept across relaunches), workspace list, terminal screen, keys, input with the soft keyboard, switching terminals, approvals, phone-width mode, unpairing, the scan screen; 44 unit tests pass. On a HarmonyOS 7.0 phone (HUAWEI Pura 80 Ultra) install, pairing, the workspace list and the terminal screen were checked |
+| Web client | Verified feature by feature in a browser against a fake cmux: pairing, workspace list, workspace management (create, rename, pin, close), terminal screen, input, keys, switching terminals, approvals, phone-width mode |
+| Native HarmonyOS app | Verified feature by feature on a HarmonyOS 7.0 emulator against a fake cmux: pairing (typed in, kept across relaunches), workspace list, workspace management (create, rename, pin, close, with the action sheet gated by capabilities), terminal screen, keys, input with the soft keyboard, switching terminals, approvals, phone-width mode, unpairing, the scan screen; 44 unit tests pass. On a HarmonyOS 7.0 phone (HUAWEI Pura 80 Ultra) install, pairing, the workspace list and the terminal screen were checked |
 
 The native app goes from source to installed in one command, `scripts/ci.sh` (see "Building from source"). It needs a person in one place only: Huawei's emulator license, and the Huawei account login used for signing.
 
@@ -39,6 +39,7 @@ cmux's iOS app connects through a cmux account, cloud-issued pairing grants and 
 
 - Pair by scanning a QR code, or by typing the token
 - Workspace list: title, unread count, pinned, last activity, preview
+- Workspace management: create, rename, pin, close (entries shown per cmux's capabilities, the same gates the official iOS client uses)
 - Terminal screen rendered from the character grid cmux returns, including CJK and emoji; zoom; switch between terminals
 - "Phone width": have cmux re-lay the terminal out for the phone's width, so whole lines are visible at a readable size
 - Send text (bracketed paste + submit) and keys such as Esc / Ctrl-C / Tab / arrows / Backspace
@@ -46,7 +47,7 @@ cmux's iOS app connects through a cmux account, cloud-issued pairing grants and 
 
 **Planned**
 
-- Switch, create, close, rename and pin workspaces; todo lists and notification lists
+- Todo lists and notification lists
 - `wss://` encryption, mDNS auto-discovery of the gateway
 - Adapter for cmux 2.0 (cmux-next)
 

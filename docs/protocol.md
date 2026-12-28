@@ -80,6 +80,18 @@
 ### `workspace.select`
 `{"workspace_id"}`。App 打开工作区时调用。
 
+### `workspace.create` / `workspace.rename` / `workspace.action` / `workspace.close`
+管理 Mac 上的工作区。客户端按 `mobile.host.status` 的能力显示入口，判定与官方 iOS 版一致：置顶需要 `workspace.actions.v1`，重命名还需要 `workspace.metadata.v1`，关闭需要 `workspace.close.v1`。
+
+| 方法 | 参数 | 说明 |
+| --- | --- | --- |
+| `workspace.create` | `{"title":"…","working_directory":"~","focus":false}` | `working_directory` 支持 `~` 前缀（旧参数 `cwd` 同义）；`focus:true` 会在 Mac 上选中它。返回 `{"workspace_id"}` |
+| `workspace.rename` | `{"workspace_id","title"}` | |
+| `workspace.action` | `{"workspace_id","action":"pin"}` | `pin`、`unpin`、`mark_read`、`set_description`、`set_color`、`move_up`… |
+| `workspace.close` | `{"workspace_id"}` | 关闭工作区及其终端 |
+
+来源：cmux v0.65.2.2 的 `scripts/stress-cli-socket-api.py` 与 `Sources/TerminalController+WorkspaceCreate.swift` 逐项核对。
+
 ### `feed.list`
 `{"pending_only":true}` → `{"items":[…]}`。`kind` 只有三种需要处理（驼峰拼写）：
 
@@ -108,7 +120,7 @@
 
 ## 4. 可用但尚未使用
 
-`workspace.rename / create / close / move_to_window / reorder`、`workspace.action`（`pin`、`unpin`、`set_description`、`mark_read`、`set_color`、`move_up`…）、`workspace.todo.*`、`workspace.status.*`、`notification.list / mark_read / dismiss`、`mobile.terminal.scroll / viewport / mouse`。这些对应路线图里的阶段 3–4。
+`workspace.move_to_window / reorder`、`workspace.action` 的其余动作（`set_description`、`set_color`、`move_up`…）、`workspace.todo.*`、`workspace.status.*`、`notification.list / mark_read / dismiss`、`mobile.terminal.scroll / viewport / mouse`。这些对应路线图里的阶段 4。
 
 ## 5. 版本
 
