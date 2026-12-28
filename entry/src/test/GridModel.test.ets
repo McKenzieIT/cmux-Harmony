@@ -107,6 +107,20 @@ export default function gridModelTest() {
       expect(m.apply(resized)).assertEqual(ApplyResult.NeedsFull);
     });
 
+    it('reshapesMustBeAskedBeforeTheFrameIsApplied', 0, () => {
+      const m = new GridModel();
+      m.apply(fullGrid('e1', 1, [span(0, 0, 'aaa')]));
+      // Same shape again: the canvas can stay.
+      expect(m.reshapes(fullGrid('e1', 2, [span(0, 0, 'bbb')]))).assertFalse();
+      // The Mac resized its window: the canvas has to follow.
+      const resized = fullGrid('e1', 3, [span(0, 0, 'ccc')]);
+      resized.columns = COLS + 10;
+      expect(m.reshapes(resized)).assertTrue();
+      m.apply(resized);
+      // Too late now: the model already has the new shape.
+      expect(m.reshapes(resized)).assertFalse();
+    });
+
     it('outOfRangeSpansAreIgnored', 0, () => {
       const m = new GridModel();
       m.apply(fullGrid('e1', 1, [span(ROWS + 5, 0, 'nope'), span(-1, 0, 'nope'), span(1, 0, 'yes')]));

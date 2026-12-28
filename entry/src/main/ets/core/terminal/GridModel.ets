@@ -38,6 +38,15 @@ export class GridModel {
     return this.rows === 0;
   }
 
+  /**
+   * Whether applying this frame changes the grid's dimensions, so the canvas
+   * has to be laid out again. Ask before apply(): afterwards the model already
+   * has the frame's dimensions and the answer is always false.
+   */
+  reshapes(grid: RenderGrid): boolean {
+    return grid.columns !== this.columns || grid.rows !== this.rows;
+  }
+
   spansForRow(row: number): GridSpan[] {
     if (row < 0 || row >= this.rowSpans.length) {
       return [];

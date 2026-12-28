@@ -1,3 +1,4 @@
+import { KeyboardAvoidMode } from '@kit.ArkUI';
 import { AppRuntime } from '../common/AppRuntime';
 import { AppStore } from '../store/AppStore';
 import { FeedView } from '../view/FeedView';
@@ -17,6 +18,10 @@ struct Index {
   private store: AppStore = AppStore.instance;
 
   aboutToAppear(): void {
+    // With the soft keyboard up, shrink the page instead of pushing it up:
+    // pushed up, the title bar lands on top of the terminal and the top of the
+    // screen is pushed off. Shrunk, the terminal area just gets shorter.
+    this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
     this.store.toastSink = (message: string): void => {
       this.getUIContext().getPromptAction().showToast({ message: message });
     };

@@ -23,7 +23,23 @@ export default class EntryAbility extends UIAbility {
         return;
       }
       hilog.info(DOMAIN, TAG, 'Succeeded in loading the content.');
+      this.matchWindowBackground(windowStage);
     });
+  }
+
+  /**
+   * The status bar and the navigation indicator show the window background.
+   * Pages paint their own background below them, so the window gets the app's
+   * background color: otherwise a page ends in a strip of another color.
+   */
+  private matchWindowBackground(windowStage: window.WindowStage): void {
+    try {
+      const color: number = this.context.resourceManager.getColorSync($r('app.color.background'));
+      windowStage.getMainWindowSync().setWindowBackgroundColor('#' + color.toString(16).padStart(6, '0'));
+    } catch (e) {
+      // Cosmetic only; the system default stays.
+      hilog.warn(DOMAIN, TAG, 'Cannot set the window background: %{public}s', (e as Error).message);
+    }
   }
 
   onForeground(): void {
