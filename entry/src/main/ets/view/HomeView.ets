@@ -372,7 +372,12 @@ export struct HomeView {
                     }
                   })
                 }
-              }, (ws: Workspace): string => ws.id)
+              }, (ws: Workspace): string => {
+                // Same-key rows are not re-rendered, so every mutable field the
+                // row shows has to be part of the key.
+                return ws.id + ':' + (ws.isSelected ? 's' : '') + (ws.isPinned ? 'p' : '') +
+                  ws.unreadCount + ':' + ws.lastActivityAt + ':' + ws.title + ':' + ws.preview;
+              })
             }
             .width('100%')
             .scrollBar(BarState.Off)
