@@ -96,6 +96,20 @@ test('GridModel asks for a full frame when a delta cannot be placed', () => {
   assert.equal(m.apply(resized), P.ApplyResult.NEEDS_FULL);
 });
 
+test('GridModel reshapes must be asked before the frame is applied', () => {
+  const m = new P.GridModel();
+  m.apply(grid(true, 'e1', 1, [span(0, 0, 'aaa')]));
+  // Same shape again: the canvas can stay.
+  assert.equal(m.reshapes(grid(true, 'e1', 2, [span(0, 0, 'bbb')])), false);
+  // The Mac resized its window: the canvas has to follow.
+  const wider = grid(true, 'e1', 3, [span(0, 0, 'ccc')]);
+  wider.columns = 40;
+  assert.equal(m.reshapes(wider), true);
+  m.apply(wider);
+  // Too late now: the model already has the new shape.
+  assert.equal(m.reshapes(wider), false);
+});
+
 test('GridModel ignores out-of-range spans and unknown styles fall back', () => {
   const m = new P.GridModel();
   m.apply(grid(true, 'e1', 1, [span(99, 0, 'nope'), span(-1, 0, 'nope'), span(1, 0, 'yes')]));

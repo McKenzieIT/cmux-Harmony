@@ -489,6 +489,10 @@
       renderTerminalOverlay();
       return 2000;
     }
+    // Ask before apply(): afterwards the model already has the frame's shape.
+    const view = $('term-scroll');
+    const reshaped = term.model.reshapes(grid);
+    const wasAtEnd = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
     const result = term.model.apply(grid);
     let delay = 600;
     if (result === P.ApplyResult.CHANGED) {
@@ -505,7 +509,7 @@
     if (first) {
       // A terminal too wide for the screen starts at a readable fixed size.
       // This only decides the starting mode: "适应宽度" stays a manual choice.
-      const viewW = $('term-scroll').clientWidth || 360;
+      const viewW = view.clientWidth || 360;
       if (state.fitWidth && P.tooWideToFit(viewW, grid.columns)) {
         state.fitWidth = false;
         $('fit-toggle').checked = false;
@@ -516,11 +520,15 @@
         }
       }
       relayoutTerminal();
-      $('term-scroll').scrollTop = $('term-scroll').scrollHeight;
-    } else if (grid.columns !== term.model.columns || grid.rows !== term.model.rows) {
+      view.scrollTop = view.scrollHeight;
+    } else if (reshaped) {
       // The grid was re-laid out (the Mac resized its window, or phone-width
-      // mode switched on or off): the canvas has to follow.
+      // mode switched on or off): the canvas has to follow, and a view that
+      // showed the end of the terminal keeps showing it.
       relayoutTerminal();
+      if (wasAtEnd) {
+        view.scrollTop = view.scrollHeight;
+      }
     } else {
       drawTerminal();
     }
