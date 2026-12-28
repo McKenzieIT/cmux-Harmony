@@ -5,6 +5,7 @@ import { ConnState, CmuxConnection, RpcResult, UpstreamState } from '../core/cmu
 import { PairingInfo } from '../core/pairing/PairingLink';
 import { PairingStore } from '../core/pairing/PairingStore';
 import { PeriodicPoller } from '../core/Poller';
+import { DEFAULT_FIT, DEFAULT_FONT, DEFAULT_PHONE, DisplaySettings, DisplayStore } from '../core/terminal/DisplayStore';
 import {
   CmuxEvent,
   decodeFeedList,
@@ -29,7 +30,16 @@ export const CAP_SCREEN_ANCHOR: string = 'terminal.render_grid.screen_anchor.v1'
  */
 @ObservedV2
 export class AppStore {
-  static readonly instance: AppStore = new AppStore();
+  /**
+   * The one store of the app. It is created once this class definition has
+   * finished (see appStore below): an instance made while the class is still
+   * being defined — a `static instance = new AppStore()` field — exists
+   * before the @ObservedV2 decorator is applied to the class, so its @Trace
+   * properties never notify the UI.
+   */
+  static get instance(): AppStore {
+    return appStore;
+  }
 
   @Trace initialized: boolean = false;
   @Trace pairing: PairingInfo | null = null;
@@ -53,12 +63,19 @@ export class AppStore {
   @Trace openedWorkspaceId: string = '';
   @Trace openedSurfaceId: string = '';
   @Trace openedTitle: string = '';
+  /** How terminals are drawn; shared by every terminal page and kept between launches. */
+  @Trace fontSize: number = DEFAULT_FONT;
+  @Trace fitWidth: boolean = DEFAULT_FIT;
+  @Trace phoneWidth: boolean = DEFAULT_PHONE;
 
   private conn: CmuxConnection = new CmuxConnection();
   private api: CmuxApi = new CmuxApi(this.conn);
   private workspacePoller: PeriodicPoller;
   private feedPoller: PeriodicPoller;
   private toastTimer: number = -1;
+  private context: common.Context | null = null;
+  /** Shown once per session: a terminal too wide to fit starts at a fixed size. */
+  @Trace fitHintShown: boolean = false;
   private terminalKickers: Array<() => void> = [];
 
   constructor() {
@@ -99,6 +116,11 @@ export class AppStore {
       return;
     }
     this.initialized = true;
+    this.context = context;
+    const display: DisplaySettings = DisplayStore.load(context);
+    this.fontSize = display.fontSize;
+    this.fitWidth = display.fitWidth;
+    this.phoneWidth = display.phoneWidth;
     const saved = await PairingStore.load(context);
     this.pairing = saved;
     if (saved !== null) {
@@ -125,6 +147,19 @@ export class AppStore {
     this.pairing = info;
     this.lastError = '';
     await this.connect();
+  }
+
+  /** Keeps the terminal display choices for the next launch. */
+  async persistDisplay(): Promise<void> {
+    if (this.context === null) {
+      return;
+    }
+    const settings: DisplaySettings = {
+      fontSize: this.fontSize,
+      fitWidth: this.fitWidth,
+      phoneWidth: this.phoneWidth
+    };
+    await DisplayStore.save(this.context, settings);
   }
 
   async unpair(context: common.Context): Promise<void> {
@@ -364,6 +399,8 @@ export class AppStore {
     this.feedPoller.kick();
   }
 }
+
+const appStore: AppStore = new AppStore();
 
 export function describeError(res: RpcResult): string {
   if (res.error === null) {

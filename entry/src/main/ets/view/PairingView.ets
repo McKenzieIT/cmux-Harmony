@@ -8,7 +8,7 @@ import { PairingInfo, parsePairingText } from '../core/pairing/PairingLink';
 import { AppStore } from '../store/AppStore';
 
 /** Scan Kit reports this code when the user backs out of the scan page. */
-const SCAN_CANCELLED: number = 1000500001;
+const SCAN_CANCELLED: number = scanCore.ScanErrorCode.SCAN_SERVICE_CANCELED;
 const DEFAULT_PORT: string = '9477';
 
 /**
