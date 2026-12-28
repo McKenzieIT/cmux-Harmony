@@ -17,7 +17,7 @@ Both do the same thing: see the workspaces and terminal screens of the cmux on y
 | --- | --- |
 | Gateway on the Mac (Go) | All automated tests pass; not yet run against a real cmux |
 | Web client | Verified feature by feature in a browser against a fake cmux: pairing, workspace list, terminal screen, input, keys, switching terminals, approvals, phone-width mode |
-| Native HarmonyOS app | Compiles with the ArkTS compiler of DevEco Studio 26.0.1, 43 unit tests pass, produces a signed package; **not yet run on a device or emulator** |
+| Native HarmonyOS app | Verified feature by feature on a HarmonyOS 7.0 emulator against a fake cmux: pairing (typed in, kept across relaunches), workspace list, terminal screen, keys, input with the soft keyboard, switching terminals, approvals, phone-width mode, unpairing, the scan screen; 44 unit tests pass. **Not yet run on a real phone** |
 
 The native app goes from source to installed in one command, `scripts/ci.sh` (see "Building from source"). It needs a person in one place only: Huawei's emulator license, and the Huawei account login used for signing.
 
@@ -35,7 +35,7 @@ cmux's iOS app connects through a cmux account, cloud-issued pairing grants and 
 
 ## Features
 
-**First version (verified for the web client; the native app compiles and passes its tests, but still has to run on a device)**
+**First version (web client verified in a browser, native app on a HarmonyOS 7.0 emulator; neither has met a real phone or a real cmux yet)**
 
 - Pair by scanning a QR code, or by typing the token
 - Workspace list: title, unread count, pinned, last activity, preview
@@ -108,12 +108,12 @@ go test ./...     # Go tests plus the web client's JavaScript tests (needs Node)
 **Native app** (needs DevEco Studio 26.0.1; set `DEVECO_CLI_STUDIO_PATH` to its install folder):
 
 ```sh
-scripts/ci.sh            # gateway tests + native compile + 43 unit tests + signed package
+scripts/ci.sh            # gateway tests + native compile + 44 unit tests + signed package
 scripts/ci.sh device     # the above, then install, launch, screenshot and log on a connected phone
 scripts/ci.sh emulator   # the above on a HarmonyOS 7.0 emulator (downloads the image on first use)
 ```
 
-Unit tests live in `entry/src/test` (character widths, clustering, grid model, protocol decoding, pairing link, poller, phone-width grid). Signing material stays on the machine and is never committed.
+Unit tests live in `entry/src/test` (character widths, clustering, grid model, protocol decoding, pairing link, poller, phone-width grid). Signing material stays on the machine and is never committed; it is generated once and reused (each regeneration changes the app's identity, which makes a saved pairing token unreadable).
 
 ## Known limitations
 

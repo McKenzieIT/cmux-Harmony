@@ -70,7 +70,7 @@ entry/src/main/ets
 ├── core/
 │   ├── cmux/        CmuxConnection（WebSocket、请求复用、重连）、CmuxApi（方法封装）
 │   ├── pairing/     配对链接解析、令牌与地址存储
-│   ├── terminal/    CharWidth（字符占几格）、Cluster（字符分组定位）、GridModel（网格状态）
+│   ├── terminal/    CharWidth（字符占几格）、Cluster（字符分组定位）、GridModel（网格状态）、DisplayStore（字号等显示设置）
 │   └── Poller.ets   自适应间隔的轮询器
 ├── store/      AppStore：唯一的状态中心（@ObservedV2）
 ├── component/  工作区行、审批卡片
@@ -125,13 +125,13 @@ cmux 返回的是**已渲染的字符网格**（`row_spans`：放在行列位置
 
 ## 路线图
 
-"已验证"指在桌面 Chromium 浏览器里、按手机尺寸对着模拟 cmux 逐项操作过；对着真实 cmux 和真实手机的验证还没做。
+"已验证"：网页版指在桌面 Chromium 浏览器里按手机尺寸、对着模拟 cmux 逐项操作过；原生 App 指在 HarmonyOS 7.0 模拟器上对着同一个模拟 cmux 逐项操作过（2026-12-28）。对着真实的 cmux 和真实手机的验证还没做。
 
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
-| 0 | 工程骨架、网关、扫码配对、显示 Mac 信息 | 网页版已验证；原生 App 已编译、测试通过，待上设备 |
-| 1 | 工作区列表、终端网格渲染、按手机宽度显示 | 网页版已验证；原生 App 已编译、测试通过，待上设备 |
-| 2 | 审批（权限、提问、退出计划）、终端输入与回复 | 网页版已验证；原生 App 已编译、测试通过，待上设备 |
+| 0 | 工程骨架、网关、扫码配对、显示 Mac 信息 | 网页版已验证；原生 App 已在模拟器上验证 |
+| 1 | 工作区列表、终端网格渲染、按手机宽度显示 | 网页版已验证；原生 App 已在模拟器上验证 |
+| 2 | 审批（权限、提问、退出计划）、终端输入与回复 | 网页版已验证；原生 App 已在模拟器上验证 |
 | 3 | 工作区切换、新建、关闭、重命名、置顶 | 计划 |
 | 4 | 待办清单、通知列表 | 计划 |
 | — | `wss://` 加固、mDNS 自动发现网关、后台通知（受鸿蒙限制） | 计划 |
@@ -150,4 +150,14 @@ cmux 返回的是**已渲染的字符网格**（`row_spans`：放在行列位置
 | `scripts/ci.sh emulator` | 以上，在鸿蒙 7.0 模拟器上 |
 | `scripts/test.sh` | 只编译并跑单元测试 |
 
-单元测试分两步：hvigor 的 `UnitTestBuild` 任务用 ArkTS 编译器编译整个工程和测试（所以界面文件也被检查）；然后 `tools/run-native-tests.js` 用 DevEco 自带的 TypeScript 把 `.ets` 源码转译后在 Node 里执行测试。签名由 `scripts/build.sh` 在编译时临时生成，不进仓库。只有两处需要人：华为账号登录（签名）和华为模拟器许可协议。
+单元测试分两步：hvigor 的 `UnitTestBuild` 任务用 ArkTS 编译器编译整个工程和测试（所以界面文件也被检查）；然后 `tools/run-native-tests.js` 用 DevEco 自带的 TypeScript 把 `.ets` 源码转译后在 Node 里执行测试。只有两处需要人：华为账号登录（签名）和华为模拟器许可协议。
+
+**签名只生成一次。** `devecocli signature generate` 每运行一次都生成一套新证书，而 App 的身份跟着证书走：保存配对令牌的关键资产库（Asset Store）只认一个身份，每重新签一次，已配对的手机就得重新配对。所以 `scripts/build.sh` 只在 `.sign/`（不进仓库）里没有签名块时才生成，之后每次构建都用 `tools/signing-block.js` 把它注入 `build-profile.json5`，构建完再恢复提交的版本。
+
+**在模拟器上第一次运行时发现并修掉的问题**（单元测试跑在 Node 里，没有 ArkUI 运行时，这些都拦不住）：
+
+- `@ObservedV2` 类的单例不能写成类内的 `static instance = new AppStore()`：那是在类还没定义完、装饰器还没生效时创建的，`@Trace` 属性永远不会通知界面（配对成功了界面也不切换）。要在类定义之后再 `new`。
+- Canvas 的 `font` 里写的 `13px` 是物理像素，而 `measureText` 和绘制坐标都是 vp：字号要先乘屏幕密度，否则字只有三分之一大。
+- 软键盘默认把整个页面向上推，标题栏会压在终端上；用 `KeyboardAvoidMode.RESIZE`（从 `@kit.ArkUI` 导入的那个枚举）改成压缩布局，并在视口变矮时保持停在终端底部。
+- Button 默认左右各 16vp 内边距，36vp 宽的按钮放不下"A−"两个字符；工具栏一行放不下五个控件，要用可换行的 `Flex`。
+- 模拟器里的系统输入法第一次使用要先选模式（"基本模式"不收集个人数据）；`devecocli ui text` 遇到空格会被拆成多个参数，要用 `hdc shell uitest uiInput text` 直接输入；模拟器访问宿主机用宿主机的局域网 IP。
