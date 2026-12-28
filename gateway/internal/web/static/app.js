@@ -60,6 +60,17 @@
     invalidToken: '令牌至少需要 16 个字符',
     unpair: '取消配对？将清除保存的令牌并断开连接。',
     pinned: '置顶',
+    newWorkspace: '新建工作区',
+    pin: '置顶',
+    unpin: '取消置顶',
+    rename: '重命名',
+    close: '关闭工作区',
+    ok: '确定',
+    create: '创建',
+    nameHint: '工作区名称',
+    nameRequired: '名称不能为空',
+    closeConfirm: '关闭后这个工作区及其终端会在 Mac 上结束。',
+    disconnected: '未连接',
     openTerminal: '查看终端',
     expand: '展开',
     collapse: '收起',
@@ -173,6 +184,30 @@
   function screenAnchor() {
     const host = state.host;
     return host !== null && host.capabilities.indexOf(CAP_SCREEN_ANCHOR) >= 0;
+  }
+
+  // Workspace actions, gated the same way the official iOS client gates them
+  // (MobileWorkspaceActionCapabilities): pin/unpin need workspace.actions.v1,
+  // rename also needs workspace.metadata.v1, close needs workspace.close.v1.
+  function hostCapabilities() {
+    const host = state.host;
+    return host !== null && Array.isArray(host.capabilities) ? host.capabilities : [];
+  }
+
+  function canWorkspaceAction() {
+    return hostCapabilities().indexOf('workspace.actions.v1') >= 0;
+  }
+
+  function canRenameWorkspace() {
+    return canWorkspaceAction() && hostCapabilities().indexOf('workspace.metadata.v1') >= 0;
+  }
+
+  function canCloseWorkspace() {
+    return hostCapabilities().indexOf('workspace.close.v1') >= 0;
+  }
+
+  function canManageWorkspaces() {
+    return canWorkspaceAction() || canCloseWorkspace();
   }
 
   function currentWorkspace() {
@@ -862,6 +897,9 @@
       if (ws.unreadCount > 0) {
         row.appendChild(el('span', 'unread', ws.unreadCount > 99 ? '99+' : String(ws.unreadCount)));
       }
+      if (canManageWorkspaces()) {
+        row.appendChild(el('button', 'ws-menu', '⋯'));
+      }
       row.appendChild(el('span', 'chev', '›'));
       list.appendChild(row);
     }
@@ -992,8 +1030,124 @@
     return card;
   }
 
-  // ---------------------------------------------------------------- navigation
+  // ---------------------------------------------------------------- workspace management
 
+  let menuId = '';
+
+  async function workspaceRequest(method, params) {
+    if (!ready()) {
+      toast(TEXT.disconnected);
+      return false;
+    }
+    const res = await conn.request(method, params);
+    if (!res.ok) {
+      toast(P.describeError(res));
+      return false;
+    }
+    workspacePoller.kick();
+    return true;
+  }
+
+  function openSheet(ws) {
+    menuId = ws.id;
+    $('ws-sheet-title').textContent = ws.title !== '' ? ws.title : ws.currentDirectory;
+    $('ws-pin').textContent = ws.isPinned ? TEXT.unpin : TEXT.pin;
+    $('ws-pin').classList.toggle('hidden', !canWorkspaceAction());
+    $('ws-rename').classList.toggle('hidden', !canRenameWorkspace());
+    $('ws-close').classList.toggle('hidden', !canCloseWorkspace());
+    $('ws-sheet').classList.remove('hidden');
+  }
+
+  function closeSheet() {
+    $('ws-sheet').classList.add('hidden');
+    menuId = '';
+  }
+
+  function sheetWorkspace() {
+    return state.workspaces.find((w) => w.id === menuId) || null;
+  }
+
+  let dialogMode = '';
+  let dialogWsId = '';
+
+  function openDialog(mode, wsId) {
+    dialogMode = mode;
+    dialogWsId = wsId;
+    const input = $('ws-dialog-input');
+    const message = $('ws-dialog-message');
+    const ok = $('ws-dialog-ok');
+    const title = $('ws-dialog-title');
+    $('ws-dialog-error').classList.add('hidden');
+    if (mode === 'create') {
+      title.textContent = TEXT.newWorkspace;
+      ok.textContent = TEXT.create;
+      input.value = '';
+      input.placeholder = TEXT.nameHint;
+      input.classList.remove('hidden');
+      message.classList.add('hidden');
+    } else if (mode === 'rename') {
+      const ws = state.workspaces.find((w) => w.id === wsId);
+      title.textContent = TEXT.rename;
+      ok.textContent = TEXT.ok;
+      input.value = ws !== undefined ? ws.title : '';
+      input.placeholder = TEXT.nameHint;
+      input.classList.remove('hidden');
+      message.classList.add('hidden');
+    } else {
+      const ws = state.workspaces.find((w) => w.id === wsId);
+      title.textContent = ws !== undefined && ws.title !== '' ? ws.title : TEXT.close;
+      ok.textContent = TEXT.close;
+      input.classList.add('hidden');
+      message.textContent = TEXT.closeConfirm;
+      message.classList.remove('hidden');
+    }
+    $('ws-dialog').classList.remove('hidden');
+    if (!input.classList.contains('hidden')) {
+      input.focus();
+    }
+  }
+
+  function closeDialog() {
+    $('ws-dialog').classList.add('hidden');
+    dialogMode = '';
+    dialogWsId = '';
+  }
+
+  async function confirmDialog() {
+    const input = $('ws-dialog-input');
+    const title = input.value.trim();
+    if (dialogMode === 'create') {
+      if (title === '') {
+        dialogError(TEXT.nameRequired);
+        return;
+      }
+      closeDialog();
+      await workspaceRequest('workspace.create', { title: title, working_directory: '~', focus: false });
+    } else if (dialogMode === 'rename') {
+      if (title === '') {
+        dialogError(TEXT.nameRequired);
+        return;
+      }
+      closeDialog();
+      await workspaceRequest('workspace.rename', { workspace_id: dialogWsId, title: title });
+    } else {
+      const wsId = dialogWsId;
+      closeDialog();
+      if (await workspaceRequest('workspace.close', { workspace_id: wsId })) {
+        if (state.opened.workspaceId === wsId) {
+          state.opened = { workspaceId: '', surfaceId: '', title: '' };
+        }
+      }
+    }
+  }
+
+  function dialogError(message) {
+    const node = $('ws-dialog-error');
+    node.textContent = message;
+    node.classList.remove('hidden');
+  }
+
+  // ---------------------------------------------------------------- navigation
   function openWorkspace(ws) {
     if (ws.terminals.length === 0) {
       toast(TEXT.noTerminal);
@@ -1320,6 +1474,15 @@
       }
     });
     $('workspace-list').addEventListener('click', (ev) => {
+      const menu = ev.target.closest('.ws-menu');
+      if (menu !== null) {
+        const menuRow = menu.closest('.ws');
+        const target = state.workspaces.find((w) => w.id === menuRow.dataset.wsId);
+        if (target !== undefined) {
+          openSheet(target);
+        }
+        return;
+      }
       const row = ev.target.closest('.ws');
       if (row === null) {
         return;
@@ -1327,6 +1490,48 @@
       const ws = state.workspaces.find((w) => w.id === row.dataset.wsId);
       if (ws !== undefined) {
         openWorkspace(ws);
+      }
+    });
+    $('ws-new').addEventListener('click', () => openDialog('create', ''));
+    $('ws-sheet-cancel').addEventListener('click', closeSheet);
+    $('ws-sheet').addEventListener('click', (ev) => {
+      if (ev.target === $('ws-sheet')) {
+        closeSheet();
+      }
+    });
+    $('ws-pin').addEventListener('click', async () => {
+      const ws = sheetWorkspace();
+      closeSheet();
+      if (ws === null) {
+        return;
+      }
+      await workspaceRequest('workspace.action', { workspace_id: ws.id, action: ws.isPinned ? 'unpin' : 'pin' });
+    });
+    $('ws-rename').addEventListener('click', () => {
+      const ws = sheetWorkspace();
+      closeSheet();
+      if (ws !== null) {
+        openDialog('rename', ws.id);
+      }
+    });
+    $('ws-close').addEventListener('click', () => {
+      const ws = sheetWorkspace();
+      closeSheet();
+      if (ws !== null) {
+        openDialog('confirm-close', ws.id);
+      }
+    });
+    $('ws-dialog-cancel').addEventListener('click', closeDialog);
+    $('ws-dialog').addEventListener('click', (ev) => {
+      if (ev.target === $('ws-dialog')) {
+        closeDialog();
+      }
+    });
+    $('ws-dialog-ok').addEventListener('click', confirmDialog);
+    $('ws-dialog-input').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        confirmDialog();
       }
     });
     $('feed-list').addEventListener('click', onFeedClick);

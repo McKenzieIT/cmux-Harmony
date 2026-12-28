@@ -44,6 +44,7 @@
       <section id="screen-list" class="screen hidden">
         <div id="ws-empty" class="empty hidden">还没有工作区</div>
         <div id="workspace-list" class="ws-list"></div>
+        <button id="ws-new" class="btn">＋ 新建工作区</button>
         <button id="unpair" class="btn subtle">取消配对</button>
       </section>
 
@@ -75,6 +76,27 @@
     </main>
   </div>
   <div id="toast" class="toast hidden"></div>
+  <div id="ws-sheet" class="overlay hidden">
+    <div class="sheet" role="menu">
+      <div id="ws-sheet-title" class="sheet-title"></div>
+      <button id="ws-pin" class="btn sheet-btn">置顶</button>
+      <button id="ws-rename" class="btn sheet-btn">重命名</button>
+      <button id="ws-close" class="btn sheet-btn danger">关闭工作区</button>
+      <button id="ws-sheet-cancel" class="btn sheet-btn">取消</button>
+    </div>
+  </div>
+  <div id="ws-dialog" class="overlay hidden">
+    <div class="dialog">
+      <div id="ws-dialog-title" class="dialog-title"></div>
+      <p id="ws-dialog-message" class="dialog-message hidden"></p>
+      <input id="ws-dialog-input" class="input" type="text" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <p id="ws-dialog-error" class="error hidden"></p>
+      <div class="dialog-btns">
+        <button id="ws-dialog-cancel" class="btn">取消</button>
+        <button id="ws-dialog-ok" class="btn primary">确定</button>
+      </div>
+    </div>
+  </div>
   <script src="proto.js"></script>
   <script src="app.js"></script>
 </body>

@@ -685,3 +685,96 @@ input {
   z-index: 10;
   pointer-events: none;
 }
+
+/* ---------- workspace actions ---------- */
+
+#ws-new {
+  display: block;
+  margin: 16px auto 0;
+  max-width: 60%;
+}
+
+.ws-menu {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 18px;
+  line-height: 1;
+  padding: 0;
+}
+
+.ws-menu:active {
+  background: var(--background);
+}
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  background: rgba(8, 10, 14, 0.55);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.dialog-btns .btn {
+  flex: 1;
+}
+
+.sheet,
+.dialog {
+  width: 100%;
+  max-width: 480px;
+  background: var(--surface);
+  border-radius: 16px 16px 0 0;
+  padding: 16px 16px calc(16px + var(--safe-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sheet-title,
+.dialog-title {
+  font-size: 15px;
+  font-weight: 600;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet-btn {
+  height: 44px;
+}
+
+.sheet-btn.danger {
+  border-color: transparent;
+  background: transparent;
+}
+
+.dialog {
+  max-width: 360px;
+  margin: auto 16px;
+  border-radius: 16px;
+}
+
+.dialog-message {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.dialog-btns {
+  display: flex;
+  gap: 10px;
+}
+
+@media (prefers-color-scheme: light) {
+  .overlay {
+    background: rgba(20, 22, 26, 0.35);
+  }
+}
