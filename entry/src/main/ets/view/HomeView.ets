@@ -250,6 +250,17 @@ export struct HomeView {
           .width('100%')
           .textAlign(TextAlign.Center)
         if (this.menuWs !== null && this.store.canWorkspaceAction) {
+          this.sheetButton(
+            this.menuWs.unreadCount > 0 ? $r('app.string.ws_mark_read') : $r('app.string.ws_mark_unread'), false,
+            (): void => {
+              const ws = this.menuWs;
+              this.menuWs = null;
+              if (ws !== null) {
+                this.store.workspaceAction(ws.id, ws.unreadCount > 0 ? 'mark_read' : 'mark_unread');
+              }
+            })
+        }
+        if (this.menuWs !== null && this.store.canWorkspaceAction) {
           this.sheetButton(this.menuWs.isPinned ? $r('app.string.ws_unpin') : $r('app.string.ws_pin'), false,
             (): void => {
               const ws = this.menuWs;
@@ -371,7 +382,18 @@ export struct HomeView {
             .alignSelf(ItemAlign.Stretch)
         }
         Refresh({ refreshing: this.refreshing!! }) {
-          if (this.store.workspaces.length === 0) {
+          if (!this.store.workspacesLoaded) {
+            // First answer has not arrived yet; this is not the same as an empty Mac.
+            Column({ space: 8 }) {
+              LoadingProgress().width(24).height(24)
+              Text($r('app.string.home_loading'))
+                .fontSize(13)
+                .fontColor($r('app.color.text_secondary'))
+            }
+            .width('100%')
+            .padding(32)
+            .justifyContent(FlexAlign.Center)
+          } else if (this.store.workspaces.length === 0) {
             Column() {
               Text($r('app.string.home_empty'))
                 .fontSize(14)

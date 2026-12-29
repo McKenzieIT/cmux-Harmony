@@ -84,6 +84,16 @@
     { "name": "rw_badge", "value": "Control" },
     { "name": "ro_on", "value": "Read-only: nothing on the Mac will change" },
     { "name": "ro_off", "value": "Control: opening a workspace selects it on the Mac, and input is sent" },
-    { "name": "terminal_read_only", "value": "Read-only: input is off" }
+    { "name": "terminal_read_only", "value": "Read-only: input is off" },
+    { "name": "terminal_clip_paste", "value": "Paste" },
+    { "name": "terminal_clip_empty", "value": "The clipboard has no text" },
+    { "name": "terminal_font_hud", "value": "Font size %d" },
+    { "name": "terminal_font_reset", "value": "Reset to default" },
+    { "name": "feed_revise", "value": "Revise…" },
+    { "name": "feed_more", "value": "More" },
+    { "name": "ws_mark_read", "value": "Mark as read" },
+    { "name": "ws_mark_unread", "value": "Mark as unread" },
+    { "name": "home_loading", "value": "Loading…" },
+    { "name": "feed_revise_hint", "value": "What to change — sent to the agent as the reason" }
   ]
 }

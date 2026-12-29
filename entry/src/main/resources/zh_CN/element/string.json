@@ -84,6 +84,16 @@
     { "name": "rw_badge", "value": "可操作" },
     { "name": "ro_on", "value": "已切换为只读：不会改变 Mac 上的任何东西" },
     { "name": "ro_off", "value": "已切换为可操作：打开工作区会在 Mac 上选中它，可以发送输入" },
-    { "name": "terminal_read_only", "value": "只读：输入已关闭" }
+    { "name": "terminal_read_only", "value": "只读：输入已关闭" },
+    { "name": "terminal_clip_paste", "value": "粘贴" },
+    { "name": "terminal_clip_empty", "value": "剪贴板没有文本" },
+    { "name": "terminal_font_hud", "value": "字号 %d" },
+    { "name": "terminal_font_reset", "value": "恢复默认" },
+    { "name": "feed_revise", "value": "修改意见" },
+    { "name": "feed_more", "value": "更多" },
+    { "name": "ws_mark_read", "value": "标为已读" },
+    { "name": "ws_mark_unread", "value": "标为未读" },
+    { "name": "home_loading", "value": "正在加载…" },
+    { "name": "feed_revise_hint", "value": "要修改的地方，会作为原因发给 agent" }
   ]
 }

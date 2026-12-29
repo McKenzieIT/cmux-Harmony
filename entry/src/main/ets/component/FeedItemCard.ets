@@ -29,16 +29,49 @@ const EMPTY_ITEM: FeedItem = {
   createdAt: ''
 };
 
-/** One pending agent request: a permission prompt, a question or a plan-mode exit. */
+/** The plan modes the overflow offers besides the primary one; deny is appended as the danger action. */
+const PLAN_MODES: string[] = ['ultraplan', 'bypassPermissions', 'autoAccept', 'manual'];
+
+/**
+ * One pending agent request: a permission prompt, a question or a plan-mode
+ * exit. Buttons follow the official iOS client's hierarchy: one primary
+ * action, the rest in an overflow sheet; questions are answered per question
+ * (single-select questions are exclusive) and submit wants every question
+ * answered.
+ */
 @ComponentV2
 export struct FeedItemCard {
   @Param item: FeedItem = EMPTY_ITEM;
   @Event onOpenTerminal: () => void = (): void => {
   };
   private store: AppStore = AppStore.instance;
-  @Local selected: string[] = [];
+  /** Chosen option ids, one row per question (parallel to item.questions). */
+  @Local answers: string[][] = [];
   @Local expanded: boolean = false;
   @Local sending: boolean = false;
+  /** The plan-mode exit's inline feedback ("revise") box. */
+  @Local reviseOpen: boolean = false;
+  @Local reviseText: string = '';
+
+  aboutToAppear(): void {
+    this.syncAnswers();
+  }
+
+  @Monitor('item')
+  onItemChange(): void {
+    this.syncAnswers();
+  }
+
+  /** Realigned to the current questions: a replaced item may ask different ones. */
+  private syncAnswers(): void {
+    if (this.answers.length !== this.item.questions.length) {
+      const rows: string[][] = [];
+      for (const q of this.item.questions) {
+        rows.push([]);
+      }
+      this.answers = rows;
+    }
+  }
 
   private isPermission(): boolean {
     return this.item.kind === FEED_KIND_PERMISSION;
@@ -70,7 +103,7 @@ export struct FeedItemCard {
     this.sending = true;
     try {
       if (this.isExitPlan()) {
-        await this.store.replyExitPlan(this.item, mode);
+        await this.store.replyExitPlan(this.item, mode, '');
       } else {
         await this.store.replyPermission(this.item, mode);
       }
@@ -79,31 +112,144 @@ export struct FeedItemCard {
     }
   }
 
-  private toggle(optionId: string): void {
-    const at = this.selected.indexOf(optionId);
-    const next: string[] = this.selected.slice();
-    if (at >= 0) {
-      next.splice(at, 1);
-    } else {
-      next.push(optionId);
-    }
-    this.selected = next;
-  }
-
-  private isSelected(optionId: string): boolean {
-    return this.selected.indexOf(optionId) >= 0;
-  }
-
-  private async submit(): Promise<void> {
-    if (this.sending || this.selected.length === 0) {
+  /** "Revise" on a plan exit: stay in plan mode and tell the agent what to change. */
+  private async sendRevise(): Promise<void> {
+    const text = this.reviseText.trim();
+    if (this.sending || text === '') {
       return;
     }
     this.sending = true;
     try {
-      await this.store.replyQuestion(this.item, this.selected);
+      await this.store.replyExitPlan(this.item, 'manual', text);
     } finally {
       this.sending = false;
     }
+  }
+
+  private pick(questionIndex: number, optionId: string): void {
+    const q = this.item.questions[questionIndex];
+    if (q === undefined) {
+      return;
+    }
+    const prev = this.answers[questionIndex] ?? [];
+    let row: string[];
+    if (q.multiSelect) {
+      const at = prev.indexOf(optionId);
+      row = prev.slice();
+      if (at >= 0) {
+        row.splice(at, 1);
+      } else {
+        row.push(optionId);
+      }
+    } else {
+      // Single-select is exclusive; tapping the choice again takes it back.
+      row = prev.length === 1 && prev[0] === optionId ? [] : [optionId];
+    }
+    const next = this.answers.slice();
+    next[questionIndex] = row;
+    this.answers = next;
+  }
+
+  private answerFor(questionIndex: number): string[] {
+    return this.answers[questionIndex] ?? [];
+  }
+
+  private isPicked(questionIndex: number, optionId: string): boolean {
+    return this.answerFor(questionIndex).indexOf(optionId) >= 0;
+  }
+
+  /** True when every question has an answer, so submit may fire. */
+  private allAnswered(): boolean {
+    for (const row of this.answers) {
+      if (row.length === 0) {
+        return false;
+      }
+    }
+    return this.answers.length > 0;
+  }
+
+  private async submit(): Promise<void> {
+    if (this.sending || !this.allAnswered()) {
+      return;
+    }
+    const selections: string[] = [];
+    for (const row of this.answers) {
+      for (const id of row) {
+        selections.push(id);
+      }
+    }
+    this.sending = true;
+    try {
+      await this.store.replyQuestion(this.item, selections);
+    } finally {
+      this.sending = false;
+    }
+  }
+
+  /** The mode the plan-exit's primary button applies: the agent's own choice. */
+  private primaryPlanMode(): string {
+    return PLAN_MODES.indexOf(this.item.defaultMode) >= 0 ? this.item.defaultMode : 'ultraplan';
+  }
+
+  private planModeLabel(mode: string): Resource {
+    if (mode === 'ultraplan') {
+      return $r('app.string.feed_mode_ultraplan');
+    }
+    if (mode === 'bypassPermissions') {
+      return $r('app.string.feed_mode_bypass');
+    }
+    if (mode === 'autoAccept') {
+      return $r('app.string.feed_mode_auto_accept');
+    }
+    return $r('app.string.feed_mode_manual');
+  }
+
+  /** The overflow actions: permission modes or plan modes, deny kept last. */
+  private overflowModes(): string[] {
+    if (this.isPermission()) {
+      return ['all', 'bypass', 'deny'];
+    }
+    const primary = this.primaryPlanMode();
+    const rest: string[] = [];
+    for (const m of PLAN_MODES) {
+      if (m !== primary) {
+        rest.push(m);
+      }
+    }
+    rest.push('deny');
+    return rest;
+  }
+
+  private overflowModeLabel(mode: string): Resource {
+    if (mode === 'all') {
+      return $r('app.string.feed_allow_all');
+    }
+    if (mode === 'bypass') {
+      return $r('app.string.feed_mode_bypass');
+    }
+    return this.planModeLabel(mode);
+  }
+
+  private openOverflow(): void {
+    const sheets: SheetInfo[] = [];
+    for (const m of this.overflowModes()) {
+      sheets.push({
+        title: this.overflowModeLabel(m),
+        action: (): void => {
+          this.reply(m);
+        }
+      });
+    }
+    this.getUIContext().showActionSheet({
+      title: this.kindLabel(),
+      message: this.item.title,
+      sheets: sheets,
+      confirm: {
+        value: $r('app.string.home_cancel'),
+        action: (): void => {
+        }
+      }
+    });
   }
 
   @Builder
@@ -117,6 +263,51 @@ export struct FeedItemCard {
       .enabled(!this.sending && !this.store.readOnly)
       .onClick(() => {
         this.reply(mode);
+      })
+  }
+
+  /** The one main action of the card, in the accent color. */
+  @Builder
+  primaryButton(label: Resource, action: () => void) {
+    Button(label, { type: ButtonType.Capsule })
+      .height(34)
+      .fontSize(13)
+      .fontColor($r('app.color.on_accent'))
+      .backgroundColor($r('app.color.accent'))
+      .margin({ right: 8, bottom: 4 })
+      .enabled(!this.sending && !this.store.readOnly)
+      .onClick(() => {
+        action();
+      })
+  }
+
+  /** Toggles the plan-exit's inline feedback box. */
+  @Builder
+  reviseButton() {
+    Button($r('app.string.feed_revise'), { type: ButtonType.Capsule })
+      .height(34)
+      .fontSize(13)
+      .fontColor($r('app.color.text_primary'))
+      .backgroundColor($r('app.color.background'))
+      .margin({ right: 8, bottom: 4 })
+      .enabled(!this.sending && !this.store.readOnly)
+      .onClick(() => {
+        this.reviseOpen = !this.reviseOpen;
+      })
+  }
+
+  /** Opens the overflow sheet. */
+  @Builder
+  overflowButton() {
+    Button($r('app.string.feed_more'), { type: ButtonType.Capsule })
+      .height(34)
+      .fontSize(13)
+      .fontColor($r('app.color.text_primary'))
+      .backgroundColor($r('app.color.background'))
+      .margin({ bottom: 4 })
+      .enabled(!this.sending && !this.store.readOnly)
+      .onClick(() => {
+        this.openOverflow();
       })
   }
 
@@ -189,10 +380,12 @@ export struct FeedItemCard {
             })
         }
         Flex({ wrap: FlexWrap.Wrap }) {
-          this.modeButton($r('app.string.feed_allow_once'), 'once', false)
+          this.primaryButton($r('app.string.feed_allow_once'), (): void => {
+            this.reply('once');
+          })
           this.modeButton($r('app.string.feed_allow_always'), 'always', false)
-          this.modeButton($r('app.string.feed_allow_all'), 'all', false)
           this.modeButton($r('app.string.feed_deny'), 'deny', true)
+          this.overflowButton()
         }
         .width('100%')
       }
@@ -204,22 +397,32 @@ export struct FeedItemCard {
             .fontColor($r('app.color.text_primary'))
             .width('100%')
         }
-        ForEach(this.item.questions, (q: FeedQuestion) => {
+        ForEach(this.item.questions, (q: FeedQuestion, qi: number) => {
           Column({ space: 6 }) {
-            if (q.header !== '') {
-              Text(q.header)
-                .fontSize(13)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.text_primary'))
+            Row({ space: 6 }) {
+              if (q.header !== '') {
+                Text(q.header)
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.text_primary'))
+              }
+              if (q.prompt !== '') {
+                Text(q.prompt)
+                  .fontSize(13)
+                  .fontColor($r('app.color.text_primary'))
+                  .layoutWeight(1)
+              }
+              if (this.answerFor(qi).length > 0) {
+                Text('✓')
+                  .fontSize(13)
+                  .fontColor($r('app.color.status_ok'))
+              }
             }
-            if (q.prompt !== '') {
-              Text(q.prompt)
-                .fontSize(13)
-                .fontColor($r('app.color.text_primary'))
-            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
             ForEach(q.options, (o: FeedOption) => {
               Row({ space: 8 }) {
-                Text(this.isSelected(o.id) ? '☑' : '☐')
+                Text(optionGlyph(q, this.isPicked(qi, o.id)))
                   .fontSize(16)
                   .fontColor($r('app.color.accent'))
                 Column({ space: 2 }) {
@@ -241,17 +444,17 @@ export struct FeedItemCard {
               .backgroundColor($r('app.color.background'))
               .alignItems(VerticalAlign.Center)
               .onClick(() => {
-                this.toggle(o.id);
+                this.pick(qi, o.id);
               })
             }, (o: FeedOption): string => o.id)
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
-        }, (q: FeedQuestion, index: number): string => index.toString())
+        }, (q: FeedQuestion, qi: number): string => qi.toString())
         Button($r('app.string.feed_submit'), { type: ButtonType.Capsule })
           .height(36)
           .fontSize(13)
-          .enabled(!this.sending && !this.store.readOnly && this.selected.length > 0)
+          .enabled(!this.sending && !this.store.readOnly && this.allAnswered())
           .onClick(() => {
             this.submit();
           })
@@ -265,13 +468,29 @@ export struct FeedItemCard {
             .width('100%')
         }
         Flex({ wrap: FlexWrap.Wrap }) {
-          this.modeButton($r('app.string.feed_mode_ultraplan'), 'ultraplan', false)
-          this.modeButton($r('app.string.feed_mode_bypass'), 'bypassPermissions', false)
-          this.modeButton($r('app.string.feed_mode_auto_accept'), 'autoAccept', false)
-          this.modeButton($r('app.string.feed_mode_manual'), 'manual', false)
-          this.modeButton($r('app.string.feed_deny'), 'deny', true)
+          this.primaryButton(this.planModeLabel(this.primaryPlanMode()), (): void => {
+            this.reply(this.primaryPlanMode());
+          })
+          this.reviseButton()
+          this.overflowButton()
         }
         .width('100%')
+        if (this.reviseOpen) {
+          TextInput({ text: this.reviseText, placeholder: $r('app.string.feed_revise_hint') })
+            .width('100%')
+            .height(40)
+            .fontSize(14)
+            .onChange((value: string) => {
+              this.reviseText = value;
+            })
+          Button($r('app.string.feed_submit'), { type: ButtonType.Capsule })
+            .height(34)
+            .fontSize(13)
+            .enabled(!this.sending && !this.store.readOnly && this.reviseText.trim() !== '')
+            .onClick(() => {
+              this.sendRevise();
+            })
+        }
       }
     }
     .width('100%')
@@ -280,4 +499,12 @@ export struct FeedItemCard {
     .backgroundColor($r('app.color.surface'))
     .alignItems(HorizontalAlign.Start)
   }
+}
+
+/** ◉/○ for single-select questions, ☑/☐ for multi-select ones. */
+function optionGlyph(q: FeedQuestion, picked: boolean): string {
+  if (q.multiSelect) {
+    return picked ? '☑' : '☐';
+  }
+  return picked ? '◉' : '○';
 }

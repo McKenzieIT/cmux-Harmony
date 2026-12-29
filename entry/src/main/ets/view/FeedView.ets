@@ -19,6 +19,7 @@ export struct FeedView {
       if (ws.id === item.workspaceId) {
         this.store.openWorkspace(ws);
         this.store.openedSurfaceId = item.surfaceId;
+        this.store.rememberSurface(item.workspaceId, item.surfaceId);
         this.stack.pushPath({ name: 'terminal' });
         return;
       }
@@ -26,6 +27,7 @@ export struct FeedView {
     // The workspace is not in the cached list (yet); open by id regardless.
     this.store.openedWorkspaceId = item.workspaceId;
     this.store.openedSurfaceId = item.surfaceId;
+    this.store.rememberSurface(item.workspaceId, item.surfaceId);
     this.store.openedTitle = item.workspaceTitle;
     this.stack.pushPath({ name: 'terminal' });
   }

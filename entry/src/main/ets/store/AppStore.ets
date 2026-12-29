@@ -58,6 +58,8 @@ export class AppStore {
   };
   @Trace host: HostStatus | null = null;
   @Trace workspaces: Workspace[] = [];
+  /** False until the first workspace list answer arrived, so loading and empty look different. */
+  @Trace workspacesLoaded: boolean = false;
   @Trace feed: FeedItem[] = [];
   @Trace lastError: string = '';
   @Trace toast: string = '';
@@ -85,6 +87,8 @@ export class AppStore {
   private terminalKickers: Array<() => void> = [];
   /** When the last full refresh started; see onUpstream. */
   private refreshedAt: number = 0;
+  /** The terminal last seen per workspace; reopening goes back to it (the official app does too). */
+  private lastSurfaceByWorkspace: Map<string, string> = new Map<string, string>();
 
   constructor() {
     this.conn.onState = (state: ConnState, detail: string): void => {
@@ -230,6 +234,7 @@ export class AppStore {
     await PairingStore.clear(context);
     this.pairing = null;
     this.workspaces = [];
+    this.workspacesLoaded = false;
     this.feed = [];
     this.host = null;
     this.openedWorkspaceId = '';
@@ -237,6 +242,7 @@ export class AppStore {
     this.openedTitle = '';
     this.readOnly = false;
     this.conn.readOnly = false;
+    this.lastSurfaceByWorkspace.clear();
   }
 
   /** Pauses networking in the background and resumes it in the foreground. */
@@ -268,10 +274,11 @@ export class AppStore {
     const res = await this.api.workspaceList();
     if (res.ok && res.result !== null) {
       const list = decodeWorkspaceList(res.result);
-      this.workspaces = list.workspaces;
+      this.workspaces = pinnedFirst(list.workspaces);
       if (list.hostStatus !== null) {
         this.host = list.hostStatus;
       }
+      this.workspacesLoaded = true;
       this.lastError = '';
     } else if (!res.ok && res.error !== null) {
       // e.g. method_not_found on a cmux that predates the mobile verbs
@@ -305,12 +312,29 @@ export class AppStore {
   // Actions
   // ---------------------------------------------------------------------------
 
-  /** Opens a workspace on the terminal the Mac has focused (the terminal page can switch). */
+  /**
+   * Opens a workspace. The terminal is the Mac's focused one, unless the user
+   * was last looking at another terminal of this workspace that still exists
+   * (the official app keeps the last one across visits too).
+   */
   openWorkspace(ws: Workspace): void {
-    const primary = primaryTerminal(ws);
+    const remembered = this.lastSurfaceByWorkspace.get(ws.id);
+    let surfaceId = '';
+    if (remembered !== undefined) {
+      for (const t of ws.terminals) {
+        if (t.surfaceId === remembered) {
+          surfaceId = remembered;
+          break;
+        }
+      }
+    }
+    if (surfaceId === '') {
+      const primary = primaryTerminal(ws);
+      surfaceId = primary === null ? '' : primary.surfaceId;
+    }
     this.openedWorkspaceId = ws.id;
     this.openedTitle = ws.title;
-    this.openedSurfaceId = primary === null ? '' : primary.surfaceId;
+    this.openedSurfaceId = surfaceId;
     if (ws.isSelected === false && !this.readOnly) {
       // Like the official app, the Mac follows the phone; a read-only pairing leaves it alone.
       this.api.selectWorkspace(ws.id).then((res: RpcResult) => {
@@ -318,6 +342,13 @@ export class AppStore {
           Log.debug('workspace.select failed: ' + describeError(res));
         }
       });
+    }
+  }
+
+  /** Notes which terminal of a workspace the user looked at last. */
+  rememberSurface(workspaceId: string, surfaceId: string): void {
+    if (workspaceId !== '' && surfaceId !== '') {
+      this.lastSurfaceByWorkspace.set(workspaceId, surfaceId);
     }
   }
 
@@ -419,8 +450,8 @@ export class AppStore {
     return res.ok;
   }
 
-  async replyExitPlan(item: FeedItem, mode: string): Promise<boolean> {
-    const res = await this.api.exitPlanReply(item.requestId, mode, '');
+  async replyExitPlan(item: FeedItem, mode: string, feedback: string = ''): Promise<boolean> {
+    const res = await this.api.exitPlanReply(item.requestId, mode, feedback);
     if (res.ok) {
       this.dropFeedItem(item.id);
     } else {
@@ -519,6 +550,24 @@ export class AppStore {
 }
 
 const appStore: AppStore = new AppStore();
+
+/**
+ * The official client shows pinned workspaces first and keeps the Mac's order
+ * for the rest. Two passes instead of a comparator: order within each group
+ * is preserved by construction.
+ */
+function pinnedFirst(list: Workspace[]): Workspace[] {
+  const pinned: Workspace[] = [];
+  const rest: Workspace[] = [];
+  for (const ws of list) {
+    if (ws.isPinned) {
+      pinned.push(ws);
+    } else {
+      rest.push(ws);
+    }
+  }
+  return pinned.concat(rest);
+}
 
 export function describeError(res: RpcResult): string {
   if (res.error === null) {

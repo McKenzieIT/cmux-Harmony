@@ -1,8 +1,10 @@
 import { display, MeasureOptions } from '@kit.ArkUI';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { Log } from '../common/Logger';
 import { PeriodicPoller } from '../core/Poller';
 import { ApplyResult, GridModel } from '../core/terminal/GridModel';
 import { PlacedCluster, layoutSpan } from '../core/terminal/Cluster';
+import { DEFAULT_FIT, DEFAULT_FONT } from '../core/terminal/DisplayStore';
 import { PhoneGrid, ViewportReport, phoneGrid, supportsSharedSizing, viewportReport } from '../core/terminal/SharedSizing';
 import { GridStyle, Workspace, decodeReplay } from '../model/CmuxProtocol';
 import { RES } from '../common/Res';
@@ -45,6 +47,12 @@ const CELL_ASPECT: number = 2.1;
 const MIN_FIT_CELL: number = 5;
 /** Space between the grid and the screen edges, so the first and last column are not clipped. */
 const EDGE_PAD: number = 6;
+/**
+ * Cap on the cached span layouts. Most spans repeat frame after frame and
+ * only a few lines change per poll, so the cache pays for itself; when a
+ * busy terminal has grown it past the cap, it is cheapest to start over.
+ */
+const LAYOUT_CACHE_MAX: number = 8192;
 
 /**
  * The terminal page. It polls mobile.terminal.replay for the open surface and
@@ -64,7 +72,16 @@ export struct TerminalView {
   private anchorScreen: boolean = false;
   private unchanged: number = 0;
   private pinchScale: number = 1;
+  /** Layouts (grapheme clusters per cell column) of spans seen before, by column+text. */
+  private layoutCache: Map<string, PlacedCluster[]> = new Map();
+  /** The font string the canvas is currently set to; setting it again is not free. */
+  private currentFont: string = '';
+  /** Result of measuring "M", kept per font size and density (see fixedCells). */
+  private measuredAt: number = -1;
+  private measuredDensity: number = -1;
+  private measuredM: number = 0;
   private scroller: Scroller = new Scroller();
+  private hudTimer: number = -1;
   private poller: PeriodicPoller = new PeriodicPoller((): Promise<number> => this.poll());
   private kick: () => void = (): void => {
     this.poller.kick();
@@ -80,6 +97,8 @@ export struct TerminalView {
   @Local viewH: number = 0;
   @Local status: string = '';
   @Local loading: boolean = true;
+  /** The font-size HUD shown while pinching, with a reset button (like the official app). */
+  @Local fontHud: boolean = false;
   /** Identifies this device's size reports to cmux. */
   private clientId: string = 'harmony-' + Math.floor(Math.random() * 0xFFFFFFFF).toString(16) +
     '-' + Date.now().toString(16);
@@ -99,6 +118,10 @@ export struct TerminalView {
   aboutToDisappear(): void {
     this.poller.stop();
     this.store.removeTerminalKicker(this.kick);
+    if (this.hudTimer !== -1) {
+      clearTimeout(this.hudTimer);
+      this.hudTimer = -1;
+    }
   }
 
   private surfaceId(): string {
@@ -156,23 +179,31 @@ export struct TerminalView {
   /**
    * Advance of "M" at the current font, in physical px. Measured through the
    * UI context rather than the canvas: the canvas does not exist until its
-   * size is known, and its context measures nothing before that.
+   * size is known, and its context measures nothing before that. Kept per
+   * font size and density: phone-width mode asks for it on every poll.
    */
   private measureM(): number {
+    if (this.measuredAt === this.store.fontSize && this.measuredDensity === this.density) {
+      return this.measuredM;
+    }
+    let width = 0;
     try {
       const options: MeasureOptions = {
         textContent: 'M',
         fontSize: '' + this.store.fontSize + 'vp',
         fontFamily: FONT_FAMILY
       };
-      const width: number = this.getUIContext().getMeasureUtils().measureText(options);
-      if (width > 0) {
-        return width;
-      }
+      width = this.getUIContext().getMeasureUtils().measureText(options);
     } catch (e) {
       // Estimated below instead.
     }
-    return this.store.fontSize * 0.6 * this.density;
+    if (width <= 0) {
+      width = this.store.fontSize * 0.6 * this.density;
+    }
+    this.measuredAt = this.store.fontSize;
+    this.measuredDensity = this.density;
+    this.measuredM = width;
+    return width;
   }
 
   /** One poll: fetch the grid, apply it, repaint, and report the next delay. */
@@ -337,6 +368,25 @@ export struct TerminalView {
     return this.font(px, style.bold, style.italic);
   }
 
+  /**
+   * Clusters of a span, from the cache when the span was drawn before.
+   * layoutSpan is a pure function of column and text, so a hit is exact; on a
+   * mostly static grid each poll then re-lays out only the lines that moved.
+   */
+  private clustersFor(text: string, column: number): PlacedCluster[] {
+    const key = column.toString() + '\u0002' + text;
+    const hit = this.layoutCache.get(key);
+    if (hit !== undefined) {
+      return hit;
+    }
+    const clusters = layoutSpan(text, column);
+    if (this.layoutCache.size >= LAYOUT_CACHE_MAX) {
+      this.layoutCache.clear();
+    }
+    this.layoutCache.set(key, clusters);
+    return clusters;
+  }
+
   private draw(): void {
     const ctx = this.ctx;
     const m = this.model;
@@ -355,6 +405,7 @@ export struct TerminalView {
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'start';
     ctx.globalAlpha = 1;
+    this.currentFont = '';
 
     for (let row = 0; row < m.rows; row++) {
       const spans = m.spansForRow(row);
@@ -367,7 +418,7 @@ export struct TerminalView {
         if (span.text.length === 0) {
           continue;
         }
-        const clusters = layoutSpan(span.text, span.column);
+        const clusters = this.clustersFor(span.text, span.column);
         if (clusters.length === 0) {
           continue;
         }
@@ -391,7 +442,11 @@ export struct TerminalView {
           ctx.fillRect(x0, top, wSpan, ch);
         }
         if (!style.invisible) {
-          ctx.font = this.fontFor(style, px);
+          const f = this.fontFor(style, px);
+          if (f !== this.currentFont) {
+            ctx.font = f;
+            this.currentFont = f;
+          }
           ctx.fillStyle = fg;
           ctx.globalAlpha = style.faint ? 0.55 : 1;
           this.drawClusters(clusters, cw, mid);
@@ -454,6 +509,50 @@ export struct TerminalView {
     }
   }
 
+  /** Sends the clipboard text into the terminal as a paste, without a return key. */
+  private async pasteClipboard(): Promise<void> {
+    let text = '';
+    try {
+      text = pasteboard.getSystemPasteboard().getDataSync().getPrimaryText();
+    } catch (e) {
+      text = '';
+    }
+    if (text === '') {
+      this.store.showToast(RES.string('terminal_clip_empty'));
+      return;
+    }
+    const ok = await this.store.sendText(this.surfaceId(), text, false);
+    if (ok) {
+      this.poller.kick();
+    }
+  }
+
+  /** Shows the font HUD and lets it fade out, like the official client's zoom readout. */
+  private showFontHud(): void {
+    this.fontHud = true;
+    if (this.hudTimer !== -1) {
+      clearTimeout(this.hudTimer);
+    }
+    this.hudTimer = setTimeout((): void => {
+      this.fontHud = false;
+      this.hudTimer = -1;
+    }, 1600);
+  }
+
+  /** Back to the display the app ships with. */
+  private resetFont(): void {
+    this.store.fontSize = DEFAULT_FONT;
+    this.store.fitWidth = DEFAULT_FIT;
+    this.store.persistDisplay();
+    if (this.phoneWidthActive()) {
+      this.loading = true;
+      this.poller.kick();
+    } else {
+      this.relayout();
+    }
+    this.showFontHud();
+  }
+
   private stepFont(delta: number): void {
     if (this.phoneWidthActive()) {
       // The grid is re-laid out for the new size, so the terminal stays exactly
@@ -462,6 +561,7 @@ export struct TerminalView {
       this.store.persistDisplay();
       this.loading = true;
       this.poller.kick();
+      this.showFontHud();
       return;
     }
     if (this.store.fitWidth) {
@@ -472,6 +572,7 @@ export struct TerminalView {
     this.store.fontSize = Math.max(MIN_FONT, Math.min(MAX_FONT, this.store.fontSize + delta));
     this.store.persistDisplay();
     this.relayout();
+    this.showFontHud();
   }
 
   /** Switches phone-width mode; the next replay carries or drops the size report. */
@@ -528,7 +629,10 @@ export struct TerminalView {
       return;
     }
     this.store.openedSurfaceId = surfaceId;
+    this.store.rememberSurface(this.store.openedWorkspaceId, surfaceId);
     this.model = new GridModel();
+    // The old terminal's layouts will never be asked for again.
+    this.layoutCache.clear();
     this.loading = true;
     this.poller.kick();
   }
@@ -538,6 +642,14 @@ export struct TerminalView {
   inputBars() {
     Scroll() {
       Row({ space: 6 }) {
+        Button($r('app.string.terminal_clip_paste'))
+          .fontSize(13)
+          .height(34)
+          .fontColor($r('app.color.text_primary'))
+          .backgroundColor($r('app.color.background'))
+          .onClick(() => {
+            this.pasteClipboard();
+          })
         ForEach(KEYS, (k: KeyDef) => {
           Button(k.label)
             .fontSize(13)
@@ -745,6 +857,27 @@ export struct TerminalView {
               .padding(8)
               .maxLines(3)
           }
+          if (this.fontHud) {
+            // A centered readout while zooming, with a way back to the default.
+            // Separate from the loading/status overlay: phone-width zoom goes
+            // through a loading round, and the HUD should survive it.
+            Column({ space: 8 }) {
+              Text(RES.string('terminal_font_hud', this.store.fontSize))
+                .fontSize(14)
+                .fontColor($r('app.color.text_primary'))
+                .backgroundColor($r('app.color.surface'))
+                .borderRadius(8)
+                .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              Button($r('app.string.terminal_font_reset'), { type: ButtonType.Capsule })
+                .height(30)
+                .fontSize(12)
+                .fontColor($r('app.color.text_primary'))
+                .backgroundColor($r('app.color.surface'))
+                .onClick(() => {
+                  this.resetFont();
+                })
+            }
+          }
         }
         .width('100%')
         .layoutWeight(1)
@@ -777,11 +910,13 @@ export struct TerminalView {
         this.pinchScale = scale;
         this.loading = true;
         this.poller.kick();
+        this.showFontHud();
       } else if (scale < this.pinchScale * 0.88 && this.store.fontSize > MIN_FONT) {
         this.store.fontSize--;
         this.pinchScale = scale;
         this.loading = true;
         this.poller.kick();
+        this.showFontHud();
       }
       return;
     }
@@ -797,10 +932,12 @@ export struct TerminalView {
       this.store.fontSize++;
       this.pinchScale = scale;
       this.relayout();
+      this.showFontHud();
     } else if (scale < this.pinchScale * 0.88 && this.store.fontSize > MIN_FONT) {
       this.store.fontSize--;
       this.pinchScale = scale;
       this.relayout();
+      this.showFontHud();
     }
   }
 }
