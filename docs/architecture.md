@@ -175,7 +175,10 @@ cmux 返回的是**已渲染的字符网格**（`row_spans`：放在行列位置
 - Button 默认左右各 16vp 内边距，36vp 宽的按钮放不下"A−"两个字符；工具栏一行放不下五个控件，要用可换行的 `Flex`。
 - 模拟器里的系统输入法第一次使用要先选模式（"基本模式"不收集个人数据）；`devecocli ui text` 遇到空格会被拆成多个参数，要用 `hdc shell uitest uiInput text` 直接输入；模拟器访问宿主机用宿主机的局域网 IP。
 - `ForEach` 的键值相同的行不会因数据源刷新而重渲染（V2 也是如此）：全量轮询拿到的新列表刷新了状态，行却停留在旧内容——置顶标签不出现、"几分钟前"冻结。键值要把行里展示的每个可变字段都编进去（`WorkspaceRow` 的键是 id 加上选中、置顶、未读、时间、标题、预览）。列表里嵌套的可点击元素（工作区行的 ⋯）靠"子组件手势优先"与整行点击区分，不用冒泡拦截。
-- 用 `devecocli run` 装机时，若同时连着真机和模拟器，要设 `CMUX_DEVICE` 指定设备，否则安装对象不明确。配对数据在卸载后清空；重新配对最省事的方式是带链接启动：`hdc shell "aa start -a EntryAbility -b com.mckenzie.cmuxharmony -U 'cmux-harmony://pair?v=1&p=<端口>&t=<令牌>&h=<宿主机IP>'"`（整条命令要加引号，否则 `&` 会被远端 shell 截断）。驱动界面用 `uitest dumpLayout` 拿控件精确坐标，别按截图比例猜。
+- 用 `devecocli run` 装机时，若同时连着真机和模拟器，要设 `CMUX_DEVICE` 指定设备，否则安装对象不明确。配对数据在卸载后清空；重新配对最省事的方式是带链接启动：`hdc shell "aa start -a EntryAbility -b com.mckenzie.cmuxharmony -U 'cmux-harmony://pair?v=1&p=<端口>&t=<令牌>&h=<宿主机IP>'"`（整条命令要加引号，否则 `&` 会被远端 shell 截断）。驱动界面用 `scripts/device.sh find <文字>`（`uitest dumpLayout`）拿控件的物理像素坐标，再 `scripts/device.sh tap x y`；别按截图比例猜（截图是缩放过的），点之前先 `find` 一次确认我们的页面在前台，免得点到别的 App 上。`swipe`、`key` 同理。
+- **真机不在本机局域网时**，用 USB 反向端口转发让手机访问本机的模拟 cmux：`hdc -t <序列号> rport tcp:9477 tcp:9477`（手机→主机方向；`fport` 是反过来的），配对链接里 `h=127.0.0.1`。
+- 终端页工具栏的开关：ArkUI 里只有 `Toggle` 自己响应点击，旁边的文字不响应。把整行做成点击目标、`Toggle` 设 `HitTestMode.None` 让点击穿透，标签和开关就都能点。
+- 手动启动模拟 cmux 的 `go test` 要带 `-count=1`，否则 Go 复用缓存的结果，根本不会启动。
 
 **真实 cmux 上发现的问题（2026-12-29，第一次连 Mac；模拟 cmux 上都看不出来）**：
 

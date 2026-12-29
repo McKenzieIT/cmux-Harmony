@@ -182,7 +182,8 @@
     readOnly: lsGet(LS.readOnly) === '1',
     clientId: P.clientId({ getItem: lsGet, setItem: lsSet }),
     selected: new Map(), // feed item id -> Set of option ids
-    expanded: new Set() // feed item ids whose tool input is shown in full
+    expanded: new Set(), // feed item ids whose tool input is shown in full
+    refreshedAt: 0 // when the last full refresh started; see conn.onUpstream
   };
 
   function ready() {
@@ -487,6 +488,7 @@
   term.poller = new P.PeriodicPoller(pollTerminal);
 
   async function refreshAll() {
+    state.refreshedAt = Date.now();
     await refreshWorkspaces();
     await refreshFeed();
   }
@@ -1478,7 +1480,9 @@
         state.host = host;
       }
     }
-    if (up.rpcConnected) {
+    // The hello frame follows the socket opening by a few milliseconds; the
+    // refresh that connection already started must not be sent twice.
+    if (up.rpcConnected && Date.now() - state.refreshedAt > 1000) {
       workspacePoller.kick();
       feedPoller.kick();
       if (state.screen === 'terminal') {

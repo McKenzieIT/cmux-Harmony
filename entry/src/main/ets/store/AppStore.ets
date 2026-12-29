@@ -83,6 +83,8 @@ export class AppStore {
   /** Shown once per session: a terminal too wide to fit starts at a fixed size. */
   @Trace fitHintShown: boolean = false;
   private terminalKickers: Array<() => void> = [];
+  /** When the last full refresh started; see onUpstream. */
+  private refreshedAt: number = 0;
 
   constructor() {
     this.conn.onState = (state: ConnState, detail: string): void => {
@@ -254,6 +256,7 @@ export class AppStore {
   // ---------------------------------------------------------------------------
 
   async refreshAll(): Promise<void> {
+    this.refreshedAt = Date.now();
     await this.refreshWorkspaces();
     await this.refreshFeed();
   }
@@ -480,7 +483,9 @@ export class AppStore {
     if (hs !== null) {
       this.host = hs;
     }
-    if (up.rpcConnected) {
+    if (up.rpcConnected && Date.now() - this.refreshedAt > 1000) {
+      // The hello frame follows the socket opening by a few milliseconds; the
+      // refresh that connection already started must not be sent twice.
       this.workspacePoller.kick();
       this.feedPoller.kick();
     }
