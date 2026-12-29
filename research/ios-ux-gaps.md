@@ -1,0 +1,40 @@
+# 官方 iOS 版已交付三块界面里的小交互差距（v0.65.2.2）
+
+对应 issue #4。对照对象：cmux 仓库 `manaflow-ai/cmux` 标签 **v0.65.2.2** 里 `Packages/iOS/` 的官方 iOS 客户端（SwiftUI/UIKit，经 GitHub API 读取源码，未克隆）。本仓库一侧全部读自当前 `main`（43a1b24）。
+
+按「对手机用户的价值」排序。代价：小 = 一处 UI/状态改动；中 = 新组件或跨页状态；大 = 需要新的渲染/数据通道。标 **（未核实）** 的条目是 iOS 源码里看到了行为、但没核实到我们网关/本地接口是否支持对应数据。
+
+## 差距清单
+
+| # | 领域 | iOS 行为（cmux 仓库路径，v0.65.2.2） | 我们今天的行为（文件） | 代价 | 备注 |
+|---|------|--------------------------------------|------------------------|------|------|
+| 1 | 终端·键盘栏 | 键位条完全可配置：⌃⌥⌘⇧ 粘滞修饰键（按下武装下一键）、Esc/Tab/⏎/四向箭头、Home/End/PgUp/PgDn、`~ \| $ / @` 符号、^C/^D/^Z/^L、Claude/Codex/Ollama 启动器、粘贴（读剪贴板，图片走 `terminal.paste_image`）、缩放；顺序/显隐持久化，条尾固定"自定义"入口，可加自定义动作（`Packages/iOS/CmuxMobileTerminal/Sources/CmuxMobileTerminal/TerminalInputAccessoryAction.swift`、`TerminalAccessoryConfiguration.swift`） | 10 个固定键（↑↓←→⌫Enter Esc Ctrl-C Tab Del）横向滚动，无修饰键（只有 Ctrl-C 预设）、无 Home/End/PgUp、无符号键；"粘贴"按钮发送的是输入框草稿而非剪贴板（`entry/src/main/ets/view/TerminalView.ets` 的 `KEYS`/`inputBars()`，剪贴板文本只能先粘进 TextInput） | 中 | 粘滞修饰键可纯本地合成（Ctrl+A=`\u0001`）走现有 `sendKey`，先把修饰键 + 符号 + Home/End/PgUp 补上是"小～中"；键位自定义编辑器是"大" |
+| 2 | 审批·提问 | 单选题替换选择、多选题提示 "Select all that apply"；每题有**自定义文本答案**行（选中即替换选项，提交去空白文本）；多题合成 sheet 分页（"Question N"），每题右上"Answered"绿勾，**全部作答才可提交**（`Packages/iOS/CmuxMobileShellUI/Sources/CmuxMobileShellUI/AgentFeedQuestionCard.swift`、`AgentFeedQuestionAnswerBuilder.swift`、`AgentFeedQuestionComposer.swift`） | 所有题一律 ☑/☐ 可多选（单选题也不互斥）；无自定义答案；一次 Submit，只选中部分题也能提交（`entry/src/main/ets/component/FeedItemCard.ets` 的 `toggle()`/`submit()`） | 小～中 | `FeedQuestion.multiSelect` 已解码（`CmuxProtocol.ets:309`），只是 UI 没用它；单选互斥 + 全部作答才启用 Submit 是"小" |
+| 3 | 审批·权限 | 决策按钮有层级：**Allow**（主）/ **Always** / **Deny**（红），"Allow All This Session"和 **Bypass Permissions** 收进溢出菜单；解决后行内保留 "Allowed once / Always allowed / Allowed all" 结论行（勾/叉图标，过期显示沙漏）（`Packages/iOS/CmuxMobileShellUI/Sources/CmuxMobileShellUI/AgentFeedRow.swift:667-743`、`AgentFeedRowModel.swift:465-480`） | once/always/all/deny 四个同权重胶囊平铺，**没有 bypass 按钮**（`AppStore.replyPermission` 注释说支持 `once\|always\|all\|bypass\|deny`，UI 没给）；回复成功即从列表删掉，没有任何结论反馈（`entry/src/main/ets/component/FeedItemCard.ets:191-197`） | 小 | 补 bypass 按钮 + 主/次/红配色是"小"；"结论行保留"需要 feed 历史，见 #13 |
+| 4 | 列表·已读 | 行菜单有 **Mark as Read / Mark as Unread**（信封图标），走 `mark_read`/`mark_unread` RPC 把已读状态写回 Mac（`Packages/iOS/CmuxMobileShellUI/Sources/CmuxMobileShellUI/WorkspaceListTableCoordinator+Actions.swift:50-58`；`Packages/iOS/CmuxMobileShell/Sources/CmuxMobileShell/MobileShellComposite+WorkspaceActions.swift:170-196`） | ⋯ 菜单只有 置顶/重命名/关闭；未读徽标只能被动等 Mac 清（`entry/src/main/ets/view/HomeView.ets` 的 `sheetOverlay()`；`AppStore.workspaceAction` 注释已列 `mark_read`，通路现成） | 小 | 加两个菜单项 + 一次 `workspaceAction(id,'mark_read')` 即可 |
+| 5 | 审批·退出计划 | **Approve**（发 agent 预选的 `defaultExitPlanMode`）主按钮 / **Revise…**（展开内联反馈框，反馈随 mode 一起提交）/ **Deny**，全部四种模式（manual、auto-accept、bypass、ultraplan）收进溢出菜单（`Packages/iOS/CmuxMobileShellUI/Sources/CmuxMobileShellUI/AgentFeedRow.swift:746-851`） | 五个模式平铺无主次；`item.defaultMode` 已解码但完全没用上；没有 Revise 反馈入口（`replyExitPlan` 恒传 `''`）（`entry/src/main/ets/component/FeedItemCard.ets:260-275`，`AppStore.ets:419`） | 小 | 按 `defaultMode` 高亮主按钮 + 加一个反馈输入框即可 |
+| 6 | 终端·缩放 | 双指捏合弹出居中 HUD：等宽字读数 "N pt" + **Reset to default / Set as default / Restore built-in** 三个动作，数秒无操作自动淡出；缩放偏好持久化（`Packages/iOS/CmuxMobileTerminal/Sources/CmuxMobileTerminal/MobileTerminalZoomControlOverlay.swift`、`MobileTerminalZoomPreference.swift`） | 捏合直接 ±1 步进字号（12% 阈值），字号自动持久化，但没有任何读数、没有"恢复默认"入口（`entry/src/main/ets/view/TerminalView.ets` 的 `onPinch()`） | 小 | 一个浮层 + 三个按钮；我们字号本来就持久化，只需加读数与重置 |
+| 7 | 列表·加载与超时 | 首次连接 30 秒超时显示 "Still loading" + 原因 + **Retry** 按钮；空列表是带图标标题的 "No workspaces yet" 版式（`Packages/iOS/CmuxMobileShellUI/Sources/CmuxMobileShellUI/WorkspaceListView.swift:553-561`、`MobileWorkspaceListEmptyRow.swift`） | 加载中与空列表同样显示一行 `home_empty` 文本，无法区分；无超时重试入口（`entry/src/main/ets/view/HomeView.ets:374-381`） | 小 | 首次轮询未返回时显示 Loading，30s 后给"重试"按钮（重连逻辑 `AppStore.connect()` 已有） |
+| 8 | 终端·重开保持终端 | 访问某 surface 时**刻意不动** `selectedTerminalID`，让工作区里上次看的终端与草稿在重开时保留（`Packages/iOS/CmuxMobileShell/Sources/CmuxMobileShell/MobileShellComposite+SurfaceFocus.swift:7-12`） | `openWorkspace()` 每次都把 `openedSurfaceId` 重置为主终端，重开工作区总要重选（`entry/src/main/ets/store/AppStore.ets:306-319`） | 小 | 记一份 workspaceId→surfaceId 映射即可 |
+| 9 | 列表·排序 | 平铺列表**置顶稳定排最前**，其余保持 Mac 顺序（`Packages/iOS/CmuxMobileShellUI/Sources/CmuxMobileShellUI/WorkspaceListView.swift:429,452-455`） | 按 Mac 返回顺序原样展示，未本地置顶排序（`entry/src/main/ets/store/AppStore.ets:261-277`，`CmuxProtocol.ets` 无 sort） | 小 | 一行稳定排序；Mac 端本身是否置顶在前未核实，排了也无害 |
+| 10 | 列表·分组头 | 可折叠的 Mac 分组头行：组内未读计数、Pin/Rename/Ungroup/Delete Group（删组有确认框）（`Packages/iOS/CmuxMobileShellUI/Sources/CmuxMobileShellUI/WorkspaceGroupHeaderRow.swift`、`WorkspaceListView.swift:1036-1101`） | 协议已解码 `groups`（含 is_collapsed），HomeView 完全没用；所有工作区平铺（`entry/src/main/ets/model/CmuxProtocol.ets:266-283`，`HomeView.ets`） | 中 | 折叠头 + 未读计数是"中"；组的重命名/删除动作能否过本地接口**（未核实）** |
+| 11 | 列表·搜索 | 列表有搜索（搜索时自动切成置顶优先的平铺列表），另有筛选菜单（`Packages/iOS/CmuxMobileShellUI/Sources/CmuxMobileShellUI/WorkspaceListSearchHost.swift`、`WorkspaceListView.swift:1026-1031`） | 无搜索（`HomeView.ets`） | 小～中 | 客户端过滤即可，不依赖新接口 |
+| 12 | 终端·粘贴 | 键位条"粘贴"直接读系统剪贴板送入终端，图片走 `terminal.paste_image` 转发给 Mac（`Packages/iOS/CmuxMobileTerminal/Sources/CmuxMobileTerminal/TerminalInputAccessoryAction.swift:65-69`） | 只有 TextInput 内可长按粘贴文本，无一键剪贴板粘贴；无图片粘贴（`TerminalView.ets` 的 `inputBars()`） | 小（文本）/ 大（图片，未核实） | 文本一键粘贴用 `pasteboard` 读文本 + 现有 bracketed paste；图片通路**（未核实）** |
+| 13 | 审批·解决后的时间线 | feed 是时间线：解决/过期行保留原位并显示结论（"Allowed once"等、过期沙漏），离线时在缓存行上方挂 "Feed is offline / showing the latest activity synced" 横幅，绝不把旧活动当实时；不可用/需升级 Mac 各有整版状态 + 重试（`Packages/iOS/CmuxMobileShellUI/Sources/CmuxMobileShellUI/AgentFeedView.swift:167-253,378-433`、`AgentFeedRowModel.swift:455`） | 只拉 `feed.list {pending_only:true}`（`docs/architecture.md:91`），回复成功立即从列表抹掉，审批页无离线/过期概念，错误也不显示在页面上（`FeedView.ets`、`AppStore.ets:279-289`） | 中 | `pending_only:false` 能否带出历史**（未核实）**；退一步先给审批页加"决策成功"toast + 离线横幅，是"小" |
+| 14 | 终端·回滚滚动 | 预加载本地回滚窗口，拖动/减速先在本地镜像生效再等 Mac 追认，滚动手感原生（`Packages/iOS/CmuxMobileTerminal/Sources/CmuxMobileTerminal/GhosttySurfaceView+LocalScrollbackScroll.swift`） | 画布只有可见屏（`max_scrollback_rows:0`，`docs/architecture.md:94` 有意为之，Mac 主线程代价实测 1.2–2.4 MB/次），往上滑就到顶，无历史、无"回到底部"按钮（`TerminalView.ets`） | 大 | 与架构决策冲突，需先设计轻量回滚通道；列在这里只为完整 |
+| 15 | 终端·全屏应用提示 | TUI 进入 alt-screen 时导航栏出现橙色感叹号按钮，弹窗解释"整屏应用镜像 Mac 精确尺寸，滚动不顺"并给出修法（Claude Code `/tui default`、`codex --no-alt-screen`），可"不再显示"（`Packages/iOS/CmuxMobileShellUI/Sources/CmuxMobileShellUI/AltScreenNoticeButton.swift:88-99`） | 无任何提示，用户只会觉得滚动怪（`TerminalView.ets`） | 中 | iOS 的可见性来源（Mac 推送的状态）**（未核实）**；若本地接口带不出 alt-screen 标志就做不了 |
+| 16 | 列表·终端页未读计数 | 返回键本身折进未读工作区数："‹ 3"（上限 99+），VoiceOver 读完整数量（`Packages/iOS/CmuxMobileShellUI/Sources/CmuxMobileShellUI/WorkspaceBackButton.swift`） | 终端页标题只有工作区名，回列表前不知道还有几个工作区未读（`TerminalView.ets:758`） | 小 | 标题旁加个未读计数徽标 |
+| 17 | 终端·聚焦 Mac | 有 `surface.focus.v1` 能力时，手机可让 Mac 把某个 surface 调到前台（失败静默返回 false 由调用方提示）（`Packages/iOS/CmuxMobileShell/Sources/CmuxMobileShell/MobileShellComposite+SurfaceFocus.swift`） | 打开工作区时只在未选中时发 `workspace.select`（`AppStore.ets:311-318`），无按 surface 聚焦 | 小～中 | 网关透传方法，但本地接口是否暴露 `focus_surface` **（未核实）** |
+
+## iOS 有、但我们网关拿不到数据（不算差距，只作背景）
+
+- **工作区 changes 徽标**（行内 "N files changed" 小片，点开 diff 面板）与**自定义颜色轨/描述行**：依赖 `workspace.metadata`/changes 通道；`docs/architecture.md:152` 明确"变更摘要 / diff"暂不支持。
+- **多电脑**（All Computers 排序模式、按电脑筛选、电脑选择器）：我们单 Mac 网关，天然无此维度。
+- **行拖拽重排**（乐观排序 + 权威快照收敛）：依赖 Mac 端 move 能力，代价大，非"小交互"。
+- **通知标签页**（notification 历史的已读列表）：iOS feed 把 `source == "notification"` 的行分到独立 Notifications 标签（`AgentFeedProjection.swift:199-206`），我们路线图阶段 4。
+
+## 核对方式
+
+- iOS 侧：所有行为均出自 `gh api repos/manaflow-ai/cmux/contents/...?ref=v0.65.2.2` 拉取的 Swift 源码（文件路径已逐条标注）；没有从博客/文档转述。
+- 本仓库侧：读的是工作区当前源码（`HomeView.ets`、`TerminalView.ets`、`FeedView.ets`、`FeedItemCard.ets`、`WorkspaceRow.ets`、`AppStore.ets`）与 `docs/architecture.md`。
+- 未核实项集中在：本地（Unix socket）接口是否提供 feed 历史、surface 聚焦、alt-screen 状态、图片粘贴、组管理动作——都标了"（未核实）"，动手前先用 `tools/live-probe.js` 对真实 cmux 验一遍。
