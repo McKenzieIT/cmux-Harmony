@@ -87,11 +87,23 @@ cmux 的本地接口不推送终端内容，也不推送新的待审批项，所
 
 | 数据 | 方式 | 间隔 |
 | --- | --- | --- |
-| 终端画面 | `mobile.terminal.replay` 轮询当前打开的终端 | 有变化 0.35 s，连续无变化逐步放慢到 2.5 s；发送输入后立即刷新 |
+| 终端画面 | `mobile.terminal.replay` 轮询当前打开的终端，**带 `max_scrollback_rows: 0`** | 有变化 0.35 s，连续无变化逐步放慢到 2.5 s；发送输入后立即刷新 |
 | 审批列表 | `feed.list {pending_only:true}` | 1.5 s；收到 `feed` / `agent` / `notification` 类事件立即刷新 |
 | 工作区列表 | `mobile.workspace.list` | 10 s；收到任何非 `mobile` 类事件立即刷新 |
 
-`render_revision` 不变即画面没变。每次拉取在 Mac 主线程上是同步的网格捕获，所以 App 只拉当前可见的终端，不并发拉多个。
+每次拉取在 Mac 主线程上是同步的网格捕获。对着真实 cmux 实测（2026-12-29）：不带行数限制时回答里带整个回滚缓冲（1.2–2.4 MB，Mac 主线程 106–222 ms，往返 0.4–1.2 s）；带 `max_scrollback_rows: 0` 只有屏幕内容（8–48 KB，Mac 侧 6 ms，往返 9–23 ms）。客户端不绘制回滚历史，所以一律带 0，并且只拉当前可见的终端、不并发拉多个。
+
+"画面没变"靠比较内容：真实 cmux 的 `render_revision` 每次抓取都加一（它是抓取计数器，不是内容版本），所以 `GridModel` 用帧内容的签名（尺寸、光标、样式、全部 span）判断 `Unchanged`，轮询才会按设计放慢。
+
+终端暂时没有活动 surface 时（`terminals[].is_ready: false`，例如工作区正在恢复），replay 返回 `ok` 但没有 `render_grid`；终端页显示"尚未就绪"并在 1.5 s 后重试，不当错误处理。
+
+## 只读配对
+
+两种客户端都可以把配对设为**只读**（配对页的开关，或配对链接里的 `ro=1`，或点首页头部的"只读 / 可操作"徽标切换）。只读连接只看不改 Mac 上的任何东西：打开工作区不调用 `workspace.select`，没有按键栏和输入框，审批按钮禁用，没有工作区菜单和新建按钮，"按手机宽度"（会上报视口、让 cmux 重排终端）不可用。这不只是界面门控：连接层按白名单放行（`gateway.*`、`mobile.host.status`、`mobile.workspace.list`、`feed.list`、不带 `client_id` 的 `mobile.terminal.replay`），其余请求在手机上就以 `read_only` 错误拒绝，不会发给网关。适合有人在 Mac 前工作时从手机看进度，也是对着真实 Mac 做验证时该用的模式。选择随配对保存。
+
+## 对着真实的 cmux 核对
+
+`tools/live-probe.js` 是一个只读探针（Node，零依赖）：像手机一样连上网关，只发白名单里的只读方法，把每个应答过一遍网页版的真实解码器并报告不匹配之处（字段类型、span 越界、时间戳单位、能力、回滚限额的差别）。`--capture FILE` 把原始帧存下来，`node tools/run-native-tests.js --capture FILE` 再用 DevEco 的编译器转译原生 App 的 ArkTS 解码器过同一批帧，检查两端一致。用法见 [protocol.md 第 6 节](protocol.md)。2026-12-29 第一次对着真实 Mac 跑，抓出并修掉了四个模拟 cmux 看不出来的问题（见下文"真实 cmux 上发现的问题"）。
 
 ## 终端渲染
 
@@ -125,7 +137,7 @@ cmux 返回的是**已渲染的字符网格**（`row_spans`：放在行列位置
 
 ## 路线图
 
-"已验证"：网页版指在桌面 Chromium 浏览器里按手机尺寸、对着模拟 cmux 逐项操作过；原生 App 指在 HarmonyOS 7.0 模拟器上对着同一个模拟 cmux 逐项操作过（2026-12-29，含阶段 3 的工作区管理）。对着真实的 cmux 和真实手机的验证还没做。
+"已验证"：网页版指在桌面 Chromium 浏览器里按手机尺寸、对着模拟 cmux 逐项操作过；原生 App 指在 HarmonyOS 7.0 模拟器上对着同一个模拟 cmux 逐项操作过（2026-12-29，含阶段 3 的工作区管理）。**真实 cmux**：2026-12-29 用只读探针从局域网连上 Mac 的网关，核对了两端解码器（工作区列表、分组、终端网格、审批、事件），真实数据上的四个问题已修；写操作（输入、审批回复、工作区管理）还没有对着真实 cmux 做过——需要用户同意在 Mac 上动工作区。
 
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
@@ -164,3 +176,12 @@ cmux 返回的是**已渲染的字符网格**（`row_spans`：放在行列位置
 - 模拟器里的系统输入法第一次使用要先选模式（"基本模式"不收集个人数据）；`devecocli ui text` 遇到空格会被拆成多个参数，要用 `hdc shell uitest uiInput text` 直接输入；模拟器访问宿主机用宿主机的局域网 IP。
 - `ForEach` 的键值相同的行不会因数据源刷新而重渲染（V2 也是如此）：全量轮询拿到的新列表刷新了状态，行却停留在旧内容——置顶标签不出现、"几分钟前"冻结。键值要把行里展示的每个可变字段都编进去（`WorkspaceRow` 的键是 id 加上选中、置顶、未读、时间、标题、预览）。列表里嵌套的可点击元素（工作区行的 ⋯）靠"子组件手势优先"与整行点击区分，不用冒泡拦截。
 - 用 `devecocli run` 装机时，若同时连着真机和模拟器，要设 `CMUX_DEVICE` 指定设备，否则安装对象不明确。配对数据在卸载后清空；重新配对最省事的方式是带链接启动：`hdc shell "aa start -a EntryAbility -b com.mckenzie.cmuxharmony -U 'cmux-harmony://pair?v=1&p=<端口>&t=<令牌>&h=<宿主机IP>'"`（整条命令要加引号，否则 `&` 会被远端 shell 截断）。驱动界面用 `uitest dumpLayout` 拿控件精确坐标，别按截图比例猜。
+
+**真实 cmux 上发现的问题（2026-12-29，第一次连 Mac；模拟 cmux 上都看不出来）**：
+
+- 工作区列表里 `terminals[]` 的 id 字段叫 `id`，不是 `surface_id`（那是 `surfaces[]` 的拼法）。读源码时记错了一次，结果两端都解不出任何终端——所有工作区都打不开。模拟 cmux 曾按错误的形状写，所以测试全绿。现在模拟 cmux 的形状照真实数据逐字段对齐（`surfaces`、`groups`、可空的 `preview`、不带 `host_status`、没有 `mac_app_version`），`tools/live-probe.js` 把"所有工作区都没有终端"判为失败。
+- 不带 `max_scrollback_rows` 的 replay 带整个回滚缓冲：1.2–2.4 MB、Mac 主线程 100–220 ms 一次，按 0.35 s 轮询会拖慢 Mac。两端现在都发 `max_scrollback_rows: 0`。
+- `render_revision` 是抓取计数器，连续两次抓取静止终端也会变；靠它判"没变"永远不成立，轮询永远不会放慢。改成比较帧内容。
+- 没有视口时原生 App 曾发 `client_id: ''` 和 0×0；官方客户端是整体省略这些字段（cmux 的约定是 client_id 和尺寸"一起出现或都不出现"）。已对齐。
+- `ok` 但没有 `render_grid` 是终端未就绪的瞬态，不是错误；终端页显示"尚未就绪"后重试。
+- `scripts/test.sh` 曾用 `|| true` 吞掉 ArkTS 编译失败，Node 运行器的宽松转译照常报"全绿"；现在编译失败会直接退出。

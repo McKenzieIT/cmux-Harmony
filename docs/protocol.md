@@ -2,7 +2,7 @@
 
 本项目依赖 cmux 的 **v2 本地控制接口**（Unix socket，按行分隔的 JSON）。本文记录我们实际使用的方法、参数和返回格式，供维护和跟进 cmux 更新时对照。
 
-> 来源：阅读 [manaflow-ai/cmux](https://github.com/manaflow-ai/cmux) 的源码，以 tag **`v0.65.2.2`**（2026-10 的最新稳定版）为准。cmux 没有对这些方法做线缆级别的稳定性承诺（`docs/cli-contract.md` 只是尽力而为的 CLI 契约），所以 App 在运行时通过 `mobile.host.status` 的 `capabilities` 做能力检测。
+> 来源：阅读 [manaflow-ai/cmux](https://github.com/manaflow-ai/cmux) 的源码，以 tag **`v0.65.2.2`**（2026-10 的最新稳定版）为准；**2026-12-29 已对着真实的 cmux（经网关）逐项核对**，下文标注"实测"的数字和形状来自那次核对（工具：`tools/live-probe.js`）。cmux 没有对这些方法做线缆级别的稳定性承诺（`docs/cli-contract.md` 只是尽力而为的 CLI 契约），所以 App 在运行时通过 `mobile.host.status` 的 `capabilities` 做能力检测。
 
 ## 1. 传输
 
@@ -20,43 +20,56 @@
 ## 2. 本项目使用的方法
 
 ### `mobile.host.status`
-无参数。返回 `mac_device_id`、`mac_display_name`、`workspace_count`、`terminal_fidelity`（值为 `render_grid`）、`capabilities: string[]`。网关每次连上都会调用一次，用来判断 socket 模式和 cmux 版本。
+无参数。本地接口返回 `mac_device_id`、`mac_display_name`（实测是主机名，如 `U-4QQMVKY3-0216`，不是友好名字）、`workspace_count`、`terminal_fidelity`（值为 `render_grid`）、`capabilities: string[]`（实测 57 项），以及一个我们不用的 `host_service` 对象。**本地接口不返回 `mac_app_version`**——它只在官方通道里有，`cmux --version` 也是不经 socket 的；网关的 `status` 命令因此显示 `unknown`。网关每次连上都会调用一次，用来判断 socket 模式和 cmux 的能力。
 
-常用能力：`terminal.replay.v1`、`terminal.render_grid.v1`、`terminal.render_grid.screen_anchor.v1`、`feed.v1`、`workspace.actions.v1`、`workspace.close.v1`。
+常用能力：`terminal.replay.v1`、`terminal.render_grid.v1`、`terminal.render_grid.screen_anchor.v1`、`terminal.shared_sizing.v1`、`feed.v1`、`events.v1`、`workspace.actions.v1`、`workspace.metadata.v1`、`workspace.close.v1`、`workspace.groups.v1`、`todo.v1`、`notification.feed.v1`。
 
 ### `mobile.workspace.list`
-参数全部可选：`workspace_id`、`terminal_id`、`window_id`。返回 `{"workspaces":[…],"host_status":{…}}`（`host_status` 即上面的 host status）。每个工作区：
+参数全部可选：`workspace_id`、`terminal_id`、`window_id`。返回 `{"workspaces":[…],"groups":[…]}`——**本地接口不带 `host_status`**（实测；hello 帧里有）。每个工作区（实测 11 个工作区的形状，与 v0.65.2.2 的 `TerminalController+MobileWorkspaceList.swift` 一致）：
 
 ```json
 {
-  "id": "UUID", "title": "…", "current_directory": "…",
-  "is_selected": false, "is_pinned": false,
+  "id": "UUID", "window_id": "UUID", "title": "…", "group_id": "UUID 或 null",
+  "description": null, "description_truncated": false, "custom_color": null,
+  "current_directory": "/Users/…", "is_selected": false, "is_pinned": false,
   "has_unread": false, "unread_count": 0,
-  "last_activity_at": 1760000000, "preview": "…",
-  "terminals": [{ "surface_id": "UUID", "title": "…" }]
+  "preview": null, "preview_at": null,
+  "last_activity_at": 1798264457.089252,
+  "terminals": [{ "id": "UUID", "title": "…", "current_directory": "/Users/…", "is_ready": true,
+                  "is_focused": true, "agent_source": null, "agent_state": null }],
+  "surfaces": [{ "surface_id": "UUID", "kind": "terminal", "title": "…", "is_focused": true, "file_path": null }],
+  "simulators": []
 }
 ```
+
+要点：
+- **`terminals[]` 里终端的 id 字段叫 `id`**，它就是 `mobile.terminal.replay` 的 `surface_id`；`surfaces[]` 才叫 `surface_id`，且带 `kind`（`terminal`、`browser`…）。每个工作区恰有一个 `is_focused: true` 的终端，App 打开工作区时优先打开它。
+- `preview` 是最近一条通知的一行摘要，**没有活动时为 `null`**；`last_activity_at` 是浮点秒（最近通知时间，没有则取创建时间）。
+- `groups[]`：`{id, name, is_collapsed, is_pinned, is_empty, member_workspace_ids, anchor_workspace_id, …}`；解码器读取了它，界面尚未按分组显示。
+- `is_ready: false` 的终端没有活动 surface，replay 会返回没有 `render_grid` 的结果（见下）。
 
 ### `mobile.terminal.replay`
 取终端当前画面。
 
 | 参数 | 说明 |
 | --- | --- |
-| `surface_id` 或 `terminal_id` | 目标终端 |
+| `surface_id` 或 `terminal_id` | 目标终端（`terminals[].id`） |
 | `workspace_id` | 可选 |
 | `anchor` | `"screen"`（实时屏幕，不随 Mac 滚动，需要 `terminal.render_grid.screen_anchor.v1`）或 `"viewport"`（镜像 Mac 的滚动位置，默认） |
-| `client_id` + `viewport_columns` + `viewport_rows` | 可选的视口上报，**会参与共享尺寸协商**（可能改变 Mac 上终端的大小），本项目不发 |
-| `max_scrollback_rows` | 仅 screen 锚点 |
+| `max_scrollback_rows` | **轮询时必须发 `0`**（实测见下）：限制回答里的回滚历史行数 |
+| `client_id` + `viewport_columns` + `viewport_rows` (+ `device_kind`、`device_name`) | 可选的视口上报，**会参与共享尺寸协商**（改变 Mac 上终端的大小）。没有视口时**整体省略这些字段**（官方客户端如此；不要发空串和 0） |
 
-返回 `surface_id`、`render_grid`、`columns`、`rows`、`seq`、`host_elapsed_ms`、`size_state`、`self_participant_id`，另有兜底的 `data_b64`（原始字节尾部）和 `snapshot_data_b64`。可重试的错误：`viewport_transition`（终端正在改变大小）。
+返回 `surface_id`、`workspace_id`、`render_grid`、`columns`、`rows`、`seq`（实测 0）、`host_elapsed_ms`（Mac 侧抓取耗时），另有兜底的 `data_b64`（原始字节尾部）和 `snapshot_data_b64`；带 `client_id` 时才有 `size_state` 和 `self_participant_id`。可重试的错误：`viewport_transition`（终端正在改变大小）。**`ok: true` 但没有 `render_grid`**（实测）：终端暂时没有活动 surface（`is_ready: false`，例如工作区正在恢复），客户端应显示"未就绪"并稍后再试，而不是当作错误。
 
-`render_grid`（格式 `cmux.render-grid.v1`）：
+**实测的代价（2026-12-29，真实 Mac）**：不带 `max_scrollback_rows` 时 cmux 把整个回滚缓冲都放进 `scrollback_spans`（上限 4000 行，实测一个终端 1.5 MB、Mac 主线程同步抓取 144 ms、往返 474 ms）；带 `max_scrollback_rows: 0` 只返回屏幕内容（同一终端 29 KB、6 ms、往返 23 ms），小 52 倍。客户端不绘制回滚历史，所以每次轮询都带 0；以后做"回看历史"时按需用 `mobile.terminal.scroll` + `max_scrollback_rows`（上限 600）。
+
+`render_grid`（格式 `cmux.render-grid.v1`，实测字段；`scrollback_spans` 仅在不限行数时出现）：
 
 ```json
 {
-  "surface_id": "UUID", "state_seq": 1234, "applied_input_sequence": 9,
-  "render_epoch": "…", "render_revision": 57,
-  "columns": 120, "rows": 30,
+  "surface_id": "UUID", "state_seq": 0, "row_space_revision": 11, "terminal_theme_revision": 1,
+  "render_epoch": "UUID", "render_revision": 6,
+  "columns": 153, "rows": 52,
   "cursor": { "row": 5, "column": 12, "visible": true, "style": "block", "blinking": false },
   "full": true, "cleared_rows": [],
   "styles": [{ "id": 3, "foreground": "#rrggbb", "background": null, "bold": true, "faint": false,
@@ -65,11 +78,11 @@
   "row_spans": [{ "row": 0, "column": 0, "style_id": 3, "text": "plain UTF-8" }],
   "active_screen": "primary", "terminal_foreground": "#…", "terminal_background": "#…",
   "scrollback_rows": 0, "scrollback_spans": [], "anchor": "screen",
-  "scrolled_rows": 0, "history_rows": 1042
+  "scrolled_rows": 0, "history_rows": 3321
 }
 ```
 
-要点：`row_spans` 是放在 `(row, column)` 上的连续文本段，文本是普通 UTF-8（不需要 base64 解码，也不需要 VT 解析）；`full: true` 整屏替换，增量帧只替换列出的行、`cleared_rows` 清空；`render_epoch` 变化表示 cmux 重启过，应丢弃旧状态。**本地接口只返回全量帧**（增量推送只存在于官方通道）。
+要点：`row_spans` 是放在 `(row, column)` 上的连续文本段，文本是普通 UTF-8（不需要 base64 解码，也不需要 VT 解析）；`full: true` 整屏替换，增量帧只替换列出的行、`cleared_rows` 清空；`render_epoch` 变化表示 cmux 重启过，应丢弃旧状态。**本地接口只返回全量帧**（增量推送只存在于官方通道）。**`render_revision` 是抓取计数器，不是内容版本**（实测：同一个静止终端连续两次抓取返回 1、2；每个 surface 从 1 开始），所以"画面没变"要靠比较内容（两端 `GridModel` 用帧内容的签名判断）。
 
 ### `mobile.terminal.input` / `mobile.terminal.paste`
 - `input`：`{"surface_id","text"}`，`text` 原样写入 PTY（如 `"\u001b"`、`"\u0003"`）。
@@ -78,7 +91,7 @@
 输入类方法（`input`/`paste`/`scroll`/`mouse`）在同一连接上按顺序执行。
 
 ### `workspace.select`
-`{"workspace_id"}`。App 打开工作区时调用。
+`{"workspace_id"}`。App 打开工作区时调用——**只读配对不调用**。只读模式在连接层按白名单放行（`gateway.*`、`mobile.host.status`、`mobile.workspace.list`、`feed.list`、不带 `client_id` 的 `mobile.terminal.replay`），其余请求在手机上就被拒绝（错误码 `read_only`），根本不会发给网关。
 
 ### `workspace.create` / `workspace.rename` / `workspace.action` / `workspace.close`
 管理 Mac 上的工作区。客户端按 `mobile.host.status` 的能力显示入口，判定与官方 iOS 版一致：置顶需要 `workspace.actions.v1`，重命名还需要 `workspace.metadata.v1`，关闭需要 `workspace.close.v1`。
@@ -122,7 +135,20 @@
 
 `workspace.move_to_window / reorder`、`workspace.action` 的其余动作（`set_description`、`set_color`、`move_up`…）、`workspace.todo.*`、`workspace.status.*`、`notification.list / mark_read / dismiss`、`mobile.terminal.scroll / viewport / mouse`。这些对应路线图里的阶段 4。
 
-## 5. 版本
+## 5. 版本与错误码
 
-- `mobile.*` 方法从 cmux v0.64 起出现在本地接口上；以上内容在 `v0.65.2.2` 逐项核对过。
+- `mobile.*` 方法从 cmux v0.64 起出现在本地接口上；以上内容在 `v0.65.2.2` 逐项核对过，并与 2026-12-29 的真实 Mac 一致（工作区形状、分组、回滚上限 4000 行都与该 tag 的源码吻合；本地接口不报告版本号，无法直接读到 Mac 上的版本）。
+- 未知方法返回 `method_not_found`（实测），客户端对 `feed.list` 的这一错误码做了兼容。
 - **cmux 2.0（cmux-next）不兼容**：Swift CLI 被删除，旧命令和 `mobile.*` 都不是 2.0 的接口，2.0 的应用控制接口改用 resource API（`cmux.protocol/2`）。跟进 2.0 需要单独写一个适配层。
+
+## 6. 对着真实 cmux 核对
+
+Mac 上运行网关后，从局域网内任何装了 Node 的机器（不需要 Mac 以外的东西）：
+
+```sh
+CMUX_HARMONY_HOST=<mac> CMUX_HARMONY_PORT=9477 CMUX_HARMONY_TOKEN=<令牌> \
+  node tools/live-probe.js --seconds 10 --capture /tmp/capture.json   # 只读探针
+node tools/run-native-tests.js --capture /tmp/capture.json            # 原生 ArkTS 解码器过同一批帧
+```
+
+探针只发白名单里的只读方法（`send()` 里硬编码），把每个应答过一遍网页版的真实解码器，检查字段类型、span 是否越界、时间戳单位、能力字符串等，并报告回滚限额带来的差别。capture 含真实终端文本，不要提交进仓库。cmux 更新后重跑这两条命令，就能知道线缆形状有没有变。

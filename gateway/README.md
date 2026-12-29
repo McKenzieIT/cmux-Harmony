@@ -135,6 +135,16 @@ go test -tags manual -run TestManualServe ./internal/relay -v -timeout 30m
 It stops after 25 minutes, or when the file named by `CMUX_DEMO_STOP_FILE`
 appears.
 
+To check the clients against a **real** cmux (the gateway running on a Mac,
+this machine on the same LAN), use the read-only probe from the repository
+root; it never types, selects, resizes or answers anything:
+
+```sh
+CMUX_HARMONY_HOST=<mac> CMUX_HARMONY_PORT=9477 CMUX_HARMONY_TOKEN=<token> \
+  node tools/live-probe.js --capture /tmp/capture.json
+node tools/run-native-tests.js --capture /tmp/capture.json   # the native app's decoders on the same frames
+```
+
 ## License
 
 GPL-3.0-or-later, see the repository's LICENSE.
