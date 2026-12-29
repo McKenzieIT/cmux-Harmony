@@ -147,6 +147,8 @@
 
 ## 6. 对着真实 cmux 核对
 
+只读核对用探针；写操作的测试清单在 [real-cmux-test.md](real-cmux-test.md)。
+
 Mac 上运行网关后，从局域网内任何装了 Node 的机器（不需要 Mac 以外的东西）：
 
 ```sh
