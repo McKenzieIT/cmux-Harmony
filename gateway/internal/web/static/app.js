@@ -663,8 +663,8 @@
    */
   term.phoneGrid = function () {
     const view = $('term-scroll');
-    const viewW = view.clientWidth || 360;
-    const viewH = view.clientHeight || 640;
+    const viewW = termViewWidth();
+    const viewH = (view.clientHeight || 640) - 2 * TERM_PAD_X;
     const mWidth = measureCell();
     const grid = P.phoneGrid(viewW, viewH, state.fontSize, mWidth);
     return {
@@ -682,12 +682,21 @@
     return ctx.measureText('M').width;
   }
 
+  // The grid keeps this much room from the screen edges, like the native app;
+  // a first column flush against the bezel reads as clipped.
+  const TERM_PAD_X = 6;
+
+  /** Width the grid may fill: the view minus the room kept at both edges. */
+  function termViewWidth() {
+    return ($('term-scroll').clientWidth || 360) - 2 * TERM_PAD_X;
+  }
+
   function relayoutTerminal() {
     const model = term.model;
     if (model.columns <= 0 || model.rows <= 0) {
       return;
     }
-    const viewW = $('term-scroll').clientWidth || 360;
+    const viewW = termViewWidth();
     let cells;
     if (phoneWidthActive()) {
       // The grid was sized for this screen at this font: draw it at that font
@@ -707,6 +716,8 @@
     const h = ch * model.rows;
     canvas.style.width = w + 'px';
     canvas.style.height = h + 'px';
+    canvas.style.marginLeft = TERM_PAD_X + 'px';
+    canvas.style.marginRight = TERM_PAD_X + 'px';
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
     drawTerminal();
@@ -1694,4 +1705,12 @@
   } else {
     init();
   }
+  // Scanning a pairing code while this page is already open only changes the
+  // fragment (no reload): pair then and there.
+  window.addEventListener('hashchange', () => {
+    if (P.parseHash(location.hash) !== null) {
+      applyPairingHash();
+      start();
+    }
+  });
 })();
