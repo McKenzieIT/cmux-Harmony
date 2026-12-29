@@ -178,6 +178,7 @@ cmux 返回的是**已渲染的字符网格**（`row_spans`：放在行列位置
 - 用 `devecocli run` 装机时，若同时连着真机和模拟器，要设 `CMUX_DEVICE` 指定设备，否则安装对象不明确。配对数据在卸载后清空；重新配对最省事的方式是带链接启动：`hdc shell "aa start -a EntryAbility -b com.mckenzie.cmuxharmony -U 'cmux-harmony://pair?v=1&p=<端口>&t=<令牌>&h=<宿主机IP>'"`（整条命令要加引号，否则 `&` 会被远端 shell 截断）。驱动界面用 `scripts/device.sh find <文字>`（`uitest dumpLayout`）拿控件的物理像素坐标，再 `scripts/device.sh tap x y`；别按截图比例猜（截图是缩放过的），点之前先 `find` 一次确认我们的页面在前台，免得点到别的 App 上。`swipe`、`key` 同理。
 - **真机不在本机局域网时**，用 USB 反向端口转发让手机访问本机的模拟 cmux：`hdc -t <序列号> rport tcp:9477 tcp:9477`（手机→主机方向；`fport` 是反过来的），配对链接里 `h=127.0.0.1`。
 - 终端页工具栏的开关：ArkUI 里只有 `Toggle` 自己响应点击，旁边的文字不响应。把整行做成点击目标、`Toggle` 设 `HitTestMode.None` 让点击穿透，标签和开关就都能点。
+- **状态栏区域的颜色**：它显示的是窗口背景色，所以要随颜色模式变——在 `EntryAbility.onConfigurationUpdate` 里重新套用。取颜色时要用 `getColorSync($r(...).id)`，**不能**传 `$r()` 对象：在 HarmonyOS 7.0 真机上，资源管理器的配置已经是深色（`colorMode` 0），按对象解析却仍返回浅色值。真机上切换深色模式的路径：设置 → 显示和亮度 → 选"深色"卡片（`scripts/device.sh find 显示` / `find 深色`），验证完记得切回。
 - 手动启动模拟 cmux 的 `go test` 要带 `-count=1`，否则 Go 复用缓存的结果，根本不会启动。
 
 **真实 cmux 上发现的问题（2026-12-29，第一次连 Mac；模拟 cmux 上都看不出来）**：
