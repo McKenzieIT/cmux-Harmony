@@ -22,6 +22,9 @@ node="$studio/tools/node/node.exe"
 [ -x "$node" ] || node="$studio/tools/node/node"
 hvigor="$studio/tools/hvigor/bin/hvigorw.js"
 
+echo "==> string resources"
+node scripts/check-strings.js
+
 echo "==> compiling the app and its tests with the ArkTS compiler"
 # Keep the build's exit status: a failed compile must stop here, before the
 # looser TypeScript transpile in the runner reports the tests as passing.

@@ -8,9 +8,7 @@
     { "name": "pairing_intro", "value": "在 Mac 上运行 cmux-harmony-gateway run，终端会显示一个二维码。用下面的按钮扫码即可配对。" },
     { "name": "pairing_scan", "value": "扫码配对" },
     { "name": "pairing_or", "value": "或手动输入" },
-    { "name": "pairing_host", "value": "地址" },
     { "name": "pairing_host_hint", "value": "例如 192.168.1.20" },
-    { "name": "pairing_port", "value": "端口" },
     { "name": "pairing_token", "value": "令牌" },
     { "name": "pairing_connect", "value": "保存并连接" },
     { "name": "pairing_invalid", "value": "这不是 cmux Harmony 的配对信息" },
@@ -33,7 +31,6 @@
     { "name": "home_pinned", "value": "置顶" },
     { "name": "home_terminal_picker", "value": "选择终端" },
     { "name": "home_terminal_picker_message", "value": "选择要查看的终端" },
-    { "name": "home_unread", "value": "%d 条未读" },
 
     { "name": "feed_title", "value": "审批" },
     { "name": "feed_empty", "value": "没有待处理的请求" },
@@ -47,7 +44,6 @@
     { "name": "feed_submit", "value": "提交" },
     { "name": "feed_expand", "value": "展开" },
     { "name": "feed_collapse", "value": "收起" },
-    { "name": "feed_tool_input", "value": "工具输入" },
     { "name": "feed_open_terminal", "value": "查看终端" },
     { "name": "feed_mode_ultraplan", "value": "Ultra plan" },
     { "name": "feed_mode_bypass", "value": "跳过权限" },
@@ -66,7 +62,6 @@
     { "name": "terminal_offline", "value": "等待连接…" },
     { "name": "terminal_not_ready", "value": "这个终端还没有画面（尚未就绪），正在等待…" },
     { "name": "terminal_too_wide", "value": "终端有 %d 列，适应宽度会太小，已改用固定字号，可以左右滑动查看" },
-    { "name": "terminal_zoom_hint", "value": "双指缩放调整字号" },
 
     { "name": "time_just_now", "value": "刚刚" },
     { "name": "time_minutes_ago", "value": "%d 分钟前" },

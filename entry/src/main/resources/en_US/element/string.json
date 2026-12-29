@@ -8,9 +8,7 @@
     { "name": "pairing_intro", "value": "Run cmux-harmony-gateway run on your Mac. It prints a QR code; scan it here to pair." },
     { "name": "pairing_scan", "value": "Scan QR code" },
     { "name": "pairing_or", "value": "Or enter manually" },
-    { "name": "pairing_host", "value": "Host" },
     { "name": "pairing_host_hint", "value": "e.g. 192.168.1.20" },
-    { "name": "pairing_port", "value": "Port" },
     { "name": "pairing_token", "value": "Token" },
     { "name": "pairing_connect", "value": "Save and connect" },
     { "name": "pairing_invalid", "value": "That is not a cmux Harmony pairing code" },
@@ -33,7 +31,6 @@
     { "name": "home_pinned", "value": "Pinned" },
     { "name": "home_terminal_picker", "value": "Choose a terminal" },
     { "name": "home_terminal_picker_message", "value": "Choose the terminal to show" },
-    { "name": "home_unread", "value": "%d unread" },
 
     { "name": "feed_title", "value": "Approvals" },
     { "name": "feed_empty", "value": "Nothing is waiting for you" },
@@ -47,7 +44,6 @@
     { "name": "feed_submit", "value": "Submit" },
     { "name": "feed_expand", "value": "Show more" },
     { "name": "feed_collapse", "value": "Show less" },
-    { "name": "feed_tool_input", "value": "Tool input" },
     { "name": "feed_open_terminal", "value": "Open terminal" },
     { "name": "feed_mode_ultraplan", "value": "Ultra plan" },
     { "name": "feed_mode_bypass", "value": "Bypass permissions" },
@@ -66,7 +62,6 @@
     { "name": "terminal_offline", "value": "Waiting for connection…" },
     { "name": "terminal_not_ready", "value": "This terminal has no screen yet (not ready); waiting…" },
     { "name": "terminal_too_wide", "value": "This terminal is %d columns wide; fitting it would be too small, so the font size is fixed. Scroll to pan." },
-    { "name": "terminal_zoom_hint", "value": "Pinch to change the font size" },
 
     { "name": "time_just_now", "value": "just now" },
     { "name": "time_minutes_ago", "value": "%d min ago" },

@@ -20,6 +20,9 @@ fi
 echo "==> gateway: tests"
 (cd gateway && go test ./... 2>&1 | tail -9)
 
+echo "==> app: string resources"
+node scripts/check-strings.js
+
 echo "==> app: compile, unit tests"
 scripts/test.sh
 
