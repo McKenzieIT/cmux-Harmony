@@ -64,6 +64,7 @@
     { "name": "terminal_loading", "value": "正在加载终端…" },
     { "name": "terminal_no_surface", "value": "这个工作区没有可显示的终端" },
     { "name": "terminal_offline", "value": "等待连接…" },
+    { "name": "terminal_not_ready", "value": "这个终端还没有画面（尚未就绪），正在等待…" },
     { "name": "terminal_too_wide", "value": "终端有 %d 列，适应宽度会太小，已改用固定字号，可以左右滑动查看" },
     { "name": "terminal_zoom_hint", "value": "双指缩放调整字号" },
 
@@ -81,6 +82,13 @@
     { "name": "ws_close_confirm", "value": "关闭后这个工作区及其终端会在 Mac 上结束。" },
     { "name": "ws_name_required", "value": "名称不能为空" },
     { "name": "ws_create", "value": "创建" },
-    { "name": "ws_ok", "value": "确定" }
+    { "name": "ws_ok", "value": "确定" },
+    { "name": "pairing_read_only", "value": "只读连接" },
+    { "name": "pairing_read_only_hint", "value": "只查看，不改变 Mac 上的任何东西：不切换工作区、不发送输入、不处理审批" },
+    { "name": "ro_badge", "value": "只读" },
+    { "name": "rw_badge", "value": "可操作" },
+    { "name": "ro_on", "value": "已切换为只读：不会改变 Mac 上的任何东西" },
+    { "name": "ro_off", "value": "已切换为可操作：打开工作区会在 Mac 上选中它，可以发送输入" },
+    { "name": "terminal_read_only", "value": "只读：输入已关闭" }
   ]
 }

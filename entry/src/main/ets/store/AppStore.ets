@@ -13,6 +13,7 @@ import {
   decodeWorkspaceList,
   FeedItem,
   HostStatus,
+  primaryTerminal,
   Workspace
 } from '../model/CmuxProtocol';
 
@@ -62,6 +63,8 @@ export class AppStore {
   @Trace toast: string = '';
   @Trace inForeground: boolean = true;
   @Trace busy: boolean = false;
+  /** A read-only pairing only watches: nothing is sent that could change the Mac. */
+  @Trace readOnly: boolean = false;
   /** The workspace whose terminal is (or was last) open. */
   @Trace openedWorkspaceId: string = '';
   @Trace openedSurfaceId: string = '';
@@ -130,7 +133,7 @@ export class AppStore {
   }
 
   get canManageWorkspaces(): boolean {
-    return this.canWorkspaceAction || this.canCloseWorkspace;
+    return !this.readOnly && (this.canWorkspaceAction || this.canCloseWorkspace);
   }
 
   get ready(): boolean {
@@ -151,6 +154,7 @@ export class AppStore {
     const saved = await PairingStore.load(context);
     this.pairing = saved;
     if (saved !== null) {
+      this.applyReadOnly(saved.readOnly);
       await this.connect();
     }
   }
@@ -160,11 +164,21 @@ export class AppStore {
     if (p === null) {
       return;
     }
+    this.applyReadOnly(p.readOnly);
     try {
       await this.conn.connect(p.host, p.port, p.token);
     } catch (e) {
       // The connection keeps retrying on its own; surface the reason for now.
       Log.info('connect failed: ' + (e as Error).message);
+    }
+  }
+
+  private applyReadOnly(readOnly: boolean): void {
+    this.readOnly = readOnly;
+    this.conn.readOnly = readOnly;
+    if (readOnly) {
+      // Phone-width mode reports a viewport, which re-lays the terminal out on the Mac.
+      this.phoneWidth = false;
     }
   }
 
@@ -174,6 +188,26 @@ export class AppStore {
     this.pairing = info;
     this.lastError = '';
     await this.connect();
+  }
+
+  /**
+   * Switches the current pairing between watching and acting. The connection
+   * layer enforces it from the next request on; the setting is kept.
+   */
+  async setReadOnly(readOnly: boolean): Promise<void> {
+    const p = this.pairing;
+    if (p === null || p.readOnly === readOnly) {
+      return;
+    }
+    const next: PairingInfo = {
+      host: p.host, port: p.port, token: p.token, name: p.name, readOnly: readOnly
+    };
+    this.pairing = next;
+    this.applyReadOnly(readOnly);
+    if (this.context !== null) {
+      await this.persistDisplay();
+      await PairingStore.save(this.context, next);
+    }
   }
 
   /** Keeps the terminal display choices for the next launch. */
@@ -199,6 +233,8 @@ export class AppStore {
     this.openedWorkspaceId = '';
     this.openedSurfaceId = '';
     this.openedTitle = '';
+    this.readOnly = false;
+    this.conn.readOnly = false;
   }
 
   /** Pauses networking in the background and resumes it in the foreground. */
@@ -266,12 +302,14 @@ export class AppStore {
   // Actions
   // ---------------------------------------------------------------------------
 
-  /** Opens the first terminal of a workspace (the terminal page can switch). */
+  /** Opens a workspace on the terminal the Mac has focused (the terminal page can switch). */
   openWorkspace(ws: Workspace): void {
+    const primary = primaryTerminal(ws);
     this.openedWorkspaceId = ws.id;
     this.openedTitle = ws.title;
-    this.openedSurfaceId = ws.terminals.length > 0 ? ws.terminals[0].surfaceId : '';
-    if (ws.isSelected === false) {
+    this.openedSurfaceId = primary === null ? '' : primary.surfaceId;
+    if (ws.isSelected === false && !this.readOnly) {
+      // Like the official app, the Mac follows the phone; a read-only pairing leaves it alone.
       this.api.selectWorkspace(ws.id).then((res: RpcResult) => {
         if (!res.ok) {
           Log.debug('workspace.select failed: ' + describeError(res));

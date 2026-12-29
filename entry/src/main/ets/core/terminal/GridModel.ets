@@ -29,6 +29,8 @@ export class GridModel {
   scrollbackRows: number = 0;
   /** Wall-clock time of the last frame that changed anything. */
   lastChangedAt: number = 0;
+  /** What the current frame shows; an equal signature means the screen has not moved. */
+  private signature: string = '';
 
   private rowSpans: Array<GridSpan[] | null> = [];
   private styleCache: Map<number, GridStyle> = new Map<number, GridStyle>();
@@ -96,14 +98,12 @@ export class GridModel {
   }
 
   private applyFull(grid: RenderGrid): ApplyResult {
-    // cmux advances render_revision for every captured grid, so an identical
-    // revision means the screen has not been touched since the last frame.
-    const unchanged = !this.isEmpty() && this.renderEpoch === grid.renderEpoch &&
-      this.renderRevision === grid.renderRevision && this.cursorSame(grid.cursor) &&
-      this.foreground === grid.foreground && this.background === grid.background;
+    const signature = frameSignature(grid);
+    const unchanged = !this.isEmpty() && this.renderEpoch === grid.renderEpoch && signature === this.signature;
     if (unchanged) {
       return ApplyResult.Unchanged;
     }
+    this.signature = signature;
     this.columns = grid.columns;
     this.rows = grid.rows;
     this.styles = grid.styles;
@@ -182,14 +182,42 @@ export class GridModel {
       this.rowSpans[row] = list;
     });
   }
+}
 
-  private cursorSame(other: GridCursor | null): boolean {
-    const cur = this.cursor;
-    if (cur === null || other === null) {
-      return cur === other;
-    }
-    return cur.row === other.row && cur.column === other.column && cur.visible === other.visible;
+/**
+ * Everything a full frame shows, as one string. On the local socket
+ * render_revision counts captures, not changes: two fetches of an idle
+ * terminal answer 1 and then 2 (seen on a real cmux), so "unchanged" has
+ * to be decided from the content.
+ */
+function frameSignature(g: RenderGrid): string {
+  const parts: string[] = [
+    g.columns.toString(), g.rows.toString(), g.activeScreen, g.foreground ?? '', g.background ?? '',
+    g.clearedRows.join(',')
+  ];
+  const c = g.cursor;
+  parts.push(c === null ? '-' : c.row.toString() + ':' + c.column.toString() + ':' + (c.visible ? '1' : '0'));
+  for (const s of g.styles) {
+    parts.push(s.id.toString() + ':' + (s.foreground ?? '') + ':' + (s.background ?? '') + ':' + styleFlags(s).toString());
   }
+  for (const s of g.rowSpans) {
+    parts.push(s.row.toString() + ':' + s.column.toString() + ':' + s.styleId.toString() + ':' + s.text);
+  }
+  return parts.join('\u0001');
+}
+
+function styleFlags(s: GridStyle): number {
+  let flags = 0;
+  if (s.bold) { flags |= 1; }
+  if (s.faint) { flags |= 2; }
+  if (s.italic) { flags |= 4; }
+  if (s.underline) { flags |= 8; }
+  if (s.blink) { flags |= 16; }
+  if (s.inverse) { flags |= 32; }
+  if (s.invisible) { flags |= 64; }
+  if (s.strikethrough) { flags |= 128; }
+  if (s.overline) { flags |= 256; }
+  return flags;
 }
 
 const DEFAULT_STYLE: GridStyle = {

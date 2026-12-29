@@ -10,6 +10,7 @@ const PREFS_NAME: string = 'cmux_harmony';
 const KEY_HOST: string = 'host';
 const KEY_PORT: string = 'port';
 const KEY_NAME: string = 'name';
+const KEY_READ_ONLY: string = 'read_only';
 const ASSET_ALIAS: string = 'cmux-harmony.gateway-token';
 
 /** Asset Store error codes: NOT_FOUND and DUPLICATE are expected outcomes here. */
@@ -30,12 +31,14 @@ export class PairingStore {
     let host = '';
     let port = 0;
     let name = '';
+    let readOnly = false;
     try {
       const options: preferences.Options = { name: PREFS_NAME };
       const prefs = preferences.getPreferencesSync(context, options);
       host = prefs.getSync(KEY_HOST, '') as string;
       port = prefs.getSync(KEY_PORT, 0) as number;
       name = prefs.getSync(KEY_NAME, '') as string;
+      readOnly = (prefs.getSync(KEY_READ_ONLY, 0) as number) === 1;
     } catch (e) {
       Log.warn('cannot load the saved address: ' + describe(e));
     }
@@ -43,7 +46,7 @@ export class PairingStore {
     if (host === '' || !(port > 0) || token === '') {
       return null;
     }
-    const info: PairingInfo = { host: host, port: port, token: token, name: name };
+    const info: PairingInfo = { host: host, port: port, token: token, name: name, readOnly: readOnly };
     return info;
   }
 
@@ -54,6 +57,7 @@ export class PairingStore {
       prefs.putSync(KEY_HOST, info.host);
       prefs.putSync(KEY_PORT, info.port);
       prefs.putSync(KEY_NAME, info.name);
+      prefs.putSync(KEY_READ_ONLY, info.readOnly ? 1 : 0);
       await prefs.flush();
     } catch (e) {
       // The address is a convenience; losing it only means typing it again.
@@ -69,6 +73,7 @@ export class PairingStore {
       prefs.deleteSync(KEY_HOST);
       prefs.deleteSync(KEY_PORT);
       prefs.deleteSync(KEY_NAME);
+      prefs.deleteSync(KEY_READ_ONLY);
       await prefs.flush();
     } catch (e) {
       Log.warn('cannot clear preferences: ' + describe(e));

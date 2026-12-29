@@ -12,7 +12,8 @@
     name: 'cmuxHarmony.name',
     fit: 'cmuxHarmony.fit',
     font: 'cmuxHarmony.fontSize',
-    phone: 'cmuxHarmony.phoneWidth'
+    phone: 'cmuxHarmony.phoneWidth',
+    readOnly: 'cmuxHarmony.readOnly'
   };
   const WS_IDLE_MS = 10000;
   const FEED_POLL_MS = 1500;
@@ -57,6 +58,11 @@
     noSurface: '这个工作区没有可显示的终端',
     waiting: '等待连接…',
     loading: '正在加载终端…',
+    notReady: '这个终端还没有画面（尚未就绪），正在等待…',
+    roBadge: '只读',
+    rwBadge: '可操作',
+    roOn: '已切换为只读：不会改变 Mac 上的任何东西',
+    roOff: '已切换为可操作：打开工作区会在 Mac 上选中它，可以发送输入',
     invalidToken: '令牌至少需要 16 个字符',
     unpair: '取消配对？将清除保存的令牌并断开连接。',
     pinned: '置顶',
@@ -172,6 +178,8 @@
     fontSize: parseInt(lsGet(LS.font) || '13', 10) || 13,
     // "按手机宽度显示": ask cmux to lay the terminal out at this screen's size.
     phoneWidth: lsGet(LS.phone) === '1',
+    // A read-only pairing only watches: nothing is sent that could change the Mac.
+    readOnly: lsGet(LS.readOnly) === '1',
     clientId: P.clientId({ getItem: lsGet, setItem: lsSet }),
     selected: new Map(), // feed item id -> Set of option ids
     expanded: new Set() // feed item ids whose tool input is shown in full
@@ -207,7 +215,31 @@
   }
 
   function canManageWorkspaces() {
-    return canWorkspaceAction() || canCloseWorkspace();
+    return !state.readOnly && (canWorkspaceAction() || canCloseWorkspace());
+  }
+
+  /**
+   * Switches the current pairing between watching and acting. The request
+   * path enforces it from the next request on; the choice is kept. quiet
+   * suppresses the toast (pairing and unpairing announce nothing).
+   */
+  function setReadOnly(readOnly, quiet) {
+    readOnly = !!readOnly;
+    if (state.readOnly === readOnly) {
+      return;
+    }
+    state.readOnly = readOnly;
+    lsSet(LS.readOnly, readOnly ? '1' : '0');
+    if (readOnly) {
+      // Phone-width mode reports a viewport, which re-lays the terminal out on the Mac.
+      setPhoneWidth(false);
+      state.selected.clear();
+    }
+    renderHeader();
+    renderScreen();
+    if (!quiet) {
+      toast(readOnly ? TEXT.roOn : TEXT.roOff);
+    }
   }
 
   function currentWorkspace() {
@@ -347,6 +379,11 @@
 
     request(method, params) {
       return new Promise((resolve) => {
+        if (state.readOnly && !P.isReadOnlyMethod(method, params)) {
+          // Refused before it leaves the phone: a read-only pairing changes nothing on the Mac.
+          resolve({ ok: false, result: null, error: { code: 'read_only', message: method + ' is not sent: this pairing is read-only' } });
+          return;
+        }
         const ws = this.ws;
         if (ws === null || this.state !== 'connected') {
           resolve({ ok: false, result: null, error: { code: 'gateway_upstream_down', message: 'not connected to the gateway' } });
@@ -502,7 +539,11 @@
     const started = Date.now();
     const params = {
       surface_id: surfaceId,
-      anchor: screenAnchor() ? 'screen' : 'viewport'
+      anchor: screenAnchor() ? 'screen' : 'viewport',
+      // The live screen only. Without the limit a real cmux sends the whole
+      // scrollback (thousands of spans, 1–2 MB and a tenth of a second of its
+      // main thread per poll) that this page does not draw.
+      max_scrollback_rows: 0
     };
     // cmux's shared sizing: a report attached to each replay makes the terminal
     // take this screen's size while the terminal is open, and gives it back to
@@ -519,10 +560,12 @@
     }
     const grid = P.decodeReplay(res.result);
     if (grid === null) {
-      term.status = 'unexpected replay payload';
+      // cmux answers ok with no render_grid while a terminal has no live
+      // surface yet (a workspace being restored): keep what is drawn and ask again.
+      term.status = TEXT.notReady;
       term.loading = false;
       renderTerminalOverlay();
-      return 2000;
+      return 1500;
     }
     // Ask before apply(): afterwards the model already has the frame's shape.
     const view = $('term-scroll');
@@ -599,7 +642,18 @@
 
   /** True when the terminal is being laid out at this screen's size (cmux shared sizing). */
   function phoneWidthActive() {
-    return state.phoneWidth && sharedSizing();
+    // Phone-width reports a viewport, which re-lays the terminal out on the Mac.
+    return !state.readOnly && state.phoneWidth && sharedSizing();
+  }
+
+  /** Turns phone-width mode on or off; the next replay carries or drops the size report. */
+  function setPhoneWidth(on) {
+    on = !!on && sharedSizing();
+    state.phoneWidth = on;
+    lsSet(LS.phone, on ? '1' : '0');
+    $('phone-toggle').checked = on;
+    term.loading = true;
+    term.poller.kick();
   }
 
   /**
@@ -834,10 +888,23 @@
     const paired = state.token !== '';
     $('nav-back').classList.toggle('hidden', state.screen !== 'terminal' && state.screen !== 'feed');
     $('nav-refresh').classList.toggle('hidden', state.screen !== 'list');
+    const ro = $('nav-ro');
+    ro.classList.toggle('hidden', !paired || state.screen === 'pair');
+    ro.textContent = state.readOnly ? TEXT.roBadge : TEXT.rwBadge;
+    ro.classList.toggle('on', state.readOnly);
     $('nav-feed').classList.toggle('hidden', !paired || state.screen === 'feed' || state.screen === 'terminal');
     const badge = $('feed-badge');
     badge.textContent = state.feed.length > 99 ? '99+' : String(state.feed.length);
     badge.classList.toggle('hidden', state.feed.length === 0);
+  }
+
+  /** Shows or hides what a read-only pairing must not offer; call after renderHeader/renderScreen. */
+  function applyReadOnlyUI() {
+    const ro = state.readOnly;
+    $('term-inputs').classList.toggle('hidden', ro);
+    $('term-readonly').classList.toggle('hidden', !ro);
+    $('phone-switch').classList.toggle('hidden', ro);
+    $('ws-new').classList.toggle('hidden', ro);
   }
 
   function renderBanner() {
@@ -857,6 +924,7 @@
     } else if (state.screen === 'terminal') {
       renderTerminalSelect();
     }
+    applyReadOnlyUI();
   }
 
   function showScreen(name) {
@@ -936,6 +1004,8 @@
     b.type = 'button';
     b.dataset.act = 'reply';
     b.dataset.mode = mode;
+    // A read-only pairing cannot answer; the request path would refuse it anyway.
+    b.disabled = state.readOnly;
     if (danger) {
       b.classList.add('danger');
     }
@@ -952,6 +1022,9 @@
       head.appendChild(el('span', '', truncate(item.workspaceTitle, 24)));
     }
     head.appendChild(el('span', 'spacer'));
+    if (state.readOnly) {
+      head.appendChild(el('span', 'kind ro', TEXT.roBadge));
+    }
     if (item.surfaceId !== '') {
       const open = el('button', 'link', TEXT.openTerminal);
       open.type = 'button';
@@ -1013,7 +1086,7 @@
       const submit = el('button', 'btn primary', TEXT.submit);
       submit.type = 'button';
       submit.dataset.act = 'submit';
-      submit.disabled = selected.size === 0;
+      submit.disabled = state.readOnly || selected.size === 0;
       card.appendChild(submit);
     } else if (item.kind === P.FEED_KIND.EXIT_PLAN) {
       if (item.planSummary !== '') {
@@ -1150,16 +1223,18 @@
 
   // ---------------------------------------------------------------- navigation
   function openWorkspace(ws) {
-    if (ws.terminals.length === 0) {
+    const primary = P.primaryTerminal(ws);
+    if (primary === null) {
       toast(TEXT.noTerminal);
       return;
     }
     state.opened = {
       workspaceId: ws.id,
-      surfaceId: ws.terminals[0].surfaceId,
+      surfaceId: primary.surfaceId,
       title: ws.title
     };
-    if (!ws.isSelected) {
+    // Like the official app, the Mac follows the phone; a read-only pairing leaves it alone.
+    if (!ws.isSelected && !state.readOnly) {
       conn.request('workspace.select', { workspace_id: ws.id });
     }
     resetTerminal();
@@ -1314,6 +1389,11 @@
     state.name = pair.name;
     lsSet(LS.token, pair.token);
     lsSet(LS.name, pair.name);
+    // A link that asks for read-only (ro=1) overrides the remembered choice.
+    if (pair.readOnly) {
+      state.readOnly = true;
+      lsSet(LS.readOnly, '1');
+    }
     // Drop the token from the address bar and history.
     try {
       history.replaceState(null, '', location.pathname + location.search);
@@ -1333,6 +1413,7 @@
     err.classList.add('hidden');
     state.token = token;
     lsSet(LS.token, token);
+    setReadOnly($('pair-readonly').checked, true);
     start();
   }
 
@@ -1350,6 +1431,8 @@
     state.workspaces = [];
     state.feed = [];
     state.host = null;
+    setReadOnly(false, true);
+    $('pair-readonly').checked = false;
     $('pair-token').value = '';
     showScreen('pair');
   }
@@ -1467,6 +1550,9 @@
     $('nav-back').addEventListener('click', () => showScreen('list'));
     $('nav-refresh').addEventListener('click', () => refreshAll());
     $('nav-feed').addEventListener('click', () => showScreen('feed'));
+    // Tapping the badge switches between watching and acting; the request path enforces it.
+    $('nav-ro').addEventListener('click', () => setReadOnly(!state.readOnly));
+    $('pair-readonly').addEventListener('change', (ev) => setReadOnly(ev.target.checked, true));
     $('unpair').addEventListener('click', unpair);
     $('pair-save').addEventListener('click', saveToken);
     $('pair-token').addEventListener('keydown', (ev) => {
@@ -1552,15 +1638,11 @@
       relayoutTerminal();
     });
     $('phone-toggle').addEventListener('change', (ev) => {
-      state.phoneWidth = ev.target.checked;
-      lsSet(LS.phone, state.phoneWidth ? '1' : '0');
-      if (state.phoneWidth && !sharedSizing()) {
+      const wanted = ev.target.checked;
+      setPhoneWidth(wanted);
+      if (wanted && !state.phoneWidth) {
         toast('这个 cmux 不支持按手机宽度显示，需要 0.65 或更新版本');
       }
-      // The next poll carries (or drops) the size report; cmux re-lays the
-      // terminal out and the reply comes back at the new size.
-      term.loading = true;
-      term.poller.kick();
     });
     $('term-select').addEventListener('change', (ev) => {
       state.opened.surfaceId = ev.target.value;
@@ -1598,7 +1680,9 @@
     wire();
     $('fit-toggle').checked = state.fitWidth;
     $('phone-toggle').checked = state.phoneWidth;
+    $('pair-readonly').checked = state.readOnly;
     applyPairingHash();
+    $('pair-readonly').checked = state.readOnly;
     if (state.token !== '') {
       start();
     } else {

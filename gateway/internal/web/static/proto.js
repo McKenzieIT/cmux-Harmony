@@ -607,6 +607,35 @@ const WIDE = [
 
   const ApplyResult = { UNCHANGED: 0, CHANGED: 1, NEEDS_FULL: 2 };
 
+  /**
+   * Everything a full frame shows, as one string. On the local socket
+   * render_revision counts captures, not changes: two fetches of an idle
+   * terminal answer 1 and then 2 (seen on a real cmux), so "unchanged" has
+   * to be decided from the content.
+   */
+  function frameSignature(g) {
+    const parts = [g.columns, g.rows, g.activeScreen, g.foreground || '', g.background || '', g.clearedRows.join(',')];
+    if (g.cursor) {
+      parts.push(g.cursor.row, g.cursor.column, g.cursor.visible ? 1 : 0);
+    } else {
+      parts.push('-');
+    }
+    for (const s of g.styles) {
+      parts.push(s.id + ':' + (s.foreground || '') + ':' + (s.background || '') + ':' +
+        styleFlags(s));
+    }
+    for (const s of g.rowSpans) {
+      parts.push(s.row + ':' + s.column + ':' + s.styleId + ':' + s.text);
+    }
+    return parts.join('\u0001');
+  }
+
+  function styleFlags(s) {
+    return (s.bold ? 1 : 0) | (s.faint ? 2 : 0) | (s.italic ? 4 : 0) | (s.underline ? 8 : 0) |
+      (s.blink ? 16 : 0) | (s.inverse ? 32 : 0) | (s.invisible ? 64 : 0) |
+      (s.strikethrough ? 128 : 0) | (s.overline ? 256 : 0);
+  }
+
   class GridModel {
     constructor() {
       this.columns = 0;
@@ -620,6 +649,7 @@ const WIDE = [
       this.lastChangedAt = 0;
       this.rowSpans = [];
       this.styleCache = new Map();
+      this.signature = '';
     }
 
     isEmpty() {
@@ -672,14 +702,12 @@ const WIDE = [
     }
 
     applyFull(grid) {
-      // cmux advances render_revision for every captured grid, so an equal
-      // revision means the screen has not been touched since the last frame.
-      const unchanged = !this.isEmpty() && this.renderEpoch === grid.renderEpoch &&
-        this.renderRevision === grid.renderRevision && this.cursorSame(grid.cursor) &&
-        this.foreground === grid.foreground && this.background === grid.background;
+      const signature = frameSignature(grid);
+      const unchanged = !this.isEmpty() && this.renderEpoch === grid.renderEpoch && signature === this.signature;
       if (unchanged) {
         return ApplyResult.UNCHANGED;
       }
+      this.signature = signature;
       this.columns = grid.columns;
       this.rows = grid.rows;
       this.styles = grid.styles;
@@ -735,14 +763,6 @@ const WIDE = [
       byRow.forEach((list, row) => {
         this.rowSpans[row] = list;
       });
-    }
-
-    cursorSame(other) {
-      const cur = this.cursor;
-      if (cur === null || other === null) {
-        return cur === other;
-      }
-      return cur.row === other.row && cur.column === other.column && cur.visible === other.visible;
     }
   }
 
@@ -890,7 +910,30 @@ const WIDE = [
     };
   }
 
-  /** Decodes mobile.workspace.list, which also carries the host status. */
+  /**
+   * The terminals of a workspace. In cmux's workspace list a terminal's id is
+   * "id" (surfaces[] calls the same thing "surface_id"), and it is what
+   * mobile.terminal.replay takes as surface_id.
+   */
+  function decodeTerminals(value) {
+    return objects(value)
+      .map((t) => ({
+        surfaceId: optStr(t.surface_id) || str(t.id),
+        title: str(t.title),
+        isFocused: bool(t.is_focused)
+      }))
+      .filter((t) => t.surfaceId !== '');
+  }
+
+  function decodeGroups(value) {
+    return objects(value).map((g) => ({
+      id: str(g.id),
+      name: str(g.name),
+      isCollapsed: bool(g.is_collapsed)
+    }));
+  }
+
+  /** Decodes mobile.workspace.list. The local socket's answer carries no host status; hello does. */
   function decodeWorkspaceList(result) {
     const rec = asObject(result);
     const workspaces = [];
@@ -907,9 +950,8 @@ const WIDE = [
           lastActivityAt: num(w.last_activity_at),
           preview: str(w.preview),
           currentDirectory: str(w.current_directory),
-          terminals: objects(w.terminals)
-            .map((t) => ({ surfaceId: str(t.surface_id), title: str(t.title) }))
-            .filter((t) => t.surfaceId !== '')
+          groupId: str(w.group_id),
+          terminals: decodeTerminals(w.terminals)
         };
         if (ws.id !== '') {
           workspaces.push(ws);
@@ -917,7 +959,20 @@ const WIDE = [
       }
       hostStatus = decodeHostStatus(rec.host_status);
     }
-    return { workspaces: workspaces, hostStatus: hostStatus };
+    return { workspaces: workspaces, groups: decodeGroups(rec === null ? null : rec.groups), hostStatus: hostStatus };
+  }
+
+  /** The terminal to open in a workspace: the one the Mac has focused, else the first. */
+  function primaryTerminal(ws) {
+    if (!ws || ws.terminals.length === 0) {
+      return null;
+    }
+    for (const t of ws.terminals) {
+      if (t.isFocused) {
+        return t;
+      }
+    }
+    return ws.terminals[0];
   }
 
   const FEED_KIND = { PERMISSION: 'permissionRequest', QUESTION: 'question', EXIT_PLAN: 'exitPlan' };
@@ -1032,7 +1087,8 @@ const WIDE = [
 
   /**
    * Reads the pairing payload from a URL fragment such as
-   * "#v=1&t=<token>&n=<name>". Returns null when there is no usable token.
+   * "#v=1&t=<token>&n=<name>" (ro=1 asks for a read-only pairing). Returns
+   * null when there is no usable token.
    */
   function parseHash(hash) {
     let text = String(hash || '');
@@ -1044,7 +1100,32 @@ const WIDE = [
     if (token.length < 16) {
       return null;
     }
-    return { version: params.get('v') || '', token: token, name: params.get('n') || '' };
+    return { version: params.get('v') || '', token: token, name: params.get('n') || '', readOnly: params.get('ro') === '1' };
+  }
+
+  // ---------------------------------------------------------------- read-only
+
+  const READ_ONLY_METHODS = ['mobile.host.status', 'mobile.workspace.list', 'feed.list'];
+
+  /**
+   * Whether a read-only pairing may send this request. A read-only pairing
+   * never changes anything on the Mac: it does not select workspaces, type,
+   * answer approvals, manage workspaces, or report a viewport (that would
+   * re-lay the terminal out on the Mac). Mirrors allowsReadOnly in the native
+   * app's CmuxProtocol.ets.
+   */
+  function isReadOnlyMethod(method, params) {
+    if (typeof method !== 'string') {
+      return false;
+    }
+    if (method.indexOf('gateway.') === 0 || READ_ONLY_METHODS.indexOf(method) >= 0) {
+      return true;
+    }
+    if (method === 'mobile.terminal.replay') {
+      const rec = asObject(params);
+      return rec === null || str(rec.client_id) === '';
+    }
+    return false;
   }
 
   // ---------------------------------------------------------------- rpc
@@ -1161,7 +1242,9 @@ const WIDE = [
     decodeFeedList: decodeFeedList,
     decodeEvent: decodeEvent,
     decodeGateway: decodeGateway,
+    primaryTerminal: primaryTerminal,
     parseHash: parseHash,
+    isReadOnlyMethod: isReadOnlyMethod,
     describeError: describeError,
     PeriodicPoller: PeriodicPoller,
     fitCells: fitCells,

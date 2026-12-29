@@ -322,7 +322,8 @@ func TestDemoWorkspaceActions(t *testing.T) {
 	if len(terms) != 1 {
 		t.Fatalf("created workspace should have one terminal, got %v", terms)
 	}
-	surface := terms[0].(map[string]any)["surface_id"].(string)
+	// The local socket names a terminal's id "id" (surfaces[] says "surface_id").
+	surface := terms[0].(map[string]any)["id"].(string)
 	grid := replayGrid(t, replay, surface, nil)
 	if grid["columns"] != demoColumns {
 		t.Fatalf("the created terminal should replay, got %v", grid)

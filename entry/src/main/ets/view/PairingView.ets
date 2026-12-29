@@ -22,6 +22,8 @@ export struct PairingView {
   @Local port: string = DEFAULT_PORT;
   @Local token: string = '';
   @Local saving: boolean = false;
+  /** Chosen here for typed pairings; a scanned link may ask for it with ro=1. */
+  @Local readOnly: boolean = false;
 
   private async scan(): Promise<void> {
     try {
@@ -37,6 +39,7 @@ export struct PairingView {
         this.store.showToast(RES.string('pairing_invalid'));
         return;
       }
+      info.readOnly = info.readOnly || this.readOnly;
       await this.apply(info);
     } catch (e) {
       const err = e as BusinessError;
@@ -52,7 +55,8 @@ export struct PairingView {
       host: this.host.trim(),
       port: Math.floor(Number(this.port)),
       token: this.token.trim(),
-      name: ''
+      name: '',
+      readOnly: this.readOnly
     };
     if (info.host === '' || !(info.port > 0) || info.token.length < 16) {
       this.store.showToast(RES.string('pairing_invalid'));
@@ -105,6 +109,25 @@ export struct PairingView {
           .height(42)
           .backgroundColor($r('app.color.surface'))
           .fontColor($r('app.color.text_primary'))
+        Row({ space: 12 }) {
+          Column({ space: 2 }) {
+            Text($r('app.string.pairing_read_only'))
+              .fontSize(14)
+              .fontColor($r('app.color.text_primary'))
+            Text($r('app.string.pairing_read_only_hint'))
+              .fontSize(12)
+              .fontColor($r('app.color.text_secondary'))
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+          Toggle({ type: ToggleType.Switch, isOn: this.readOnly })
+            .selectedColor($r('app.color.accent'))
+            .onChange((on: boolean) => {
+              this.readOnly = on;
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
         Button($r('app.string.pairing_connect'))
           .width('100%')
           .height(44)

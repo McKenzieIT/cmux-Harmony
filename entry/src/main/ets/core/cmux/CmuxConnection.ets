@@ -3,7 +3,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { asNumber, asOptString, asRecord, JsonRecord } from '../../common/Json';
 import { Log } from '../../common/Logger';
-import { CmuxEvent, decodeEvent } from '../../model/CmuxProtocol';
+import { allowsReadOnly, CmuxEvent, decodeEvent } from '../../model/CmuxProtocol';
 
 export enum ConnState {
   Disconnected = 0,
@@ -75,6 +75,11 @@ export class CmuxConnection {
   onEvent: EventHandler | null = null;
   onState: StateHandler | null = null;
   onUpstream: UpstreamHandler | null = null;
+  /**
+   * While set, request() refuses everything that could change something on
+   * the Mac (see allowsReadOnly) before it leaves the phone.
+   */
+  readOnly: boolean = false;
 
   private ws: webSocket.WebSocket | null = null;
   private host: string = '';
@@ -140,6 +145,10 @@ export class CmuxConnection {
   /** Sends a request and resolves with the gateway's response frame. */
   request(method: string, params: Object | null): Promise<RpcResult> {
     return new Promise<RpcResult>((resolve, reject) => {
+      if (this.readOnly && !allowsReadOnly(method, params)) {
+        resolve(rpcFail('read_only', method + ' is not sent: this pairing is read-only'));
+        return;
+      }
       const ws = this.ws;
       if (ws === null || !this.isConnected) {
         resolve(rpcFail('gateway_upstream_down', 'not connected to the gateway'));

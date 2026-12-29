@@ -1,12 +1,14 @@
 import { describe, expect, it } from '@ohos/hypium';
 import {
+  allowsReadOnly,
   CmuxEvent,
   decodeEvent,
   decodeFeedList,
   decodeReplay,
   decodeWorkspaceList,
   FEED_KIND_PERMISSION,
-  FEED_KIND_QUESTION
+  FEED_KIND_QUESTION,
+  primaryTerminal
 } from '../main/ets/model/CmuxProtocol';
 import { asRecord, JsonRecord } from '../main/ets/common/Json';
 
@@ -74,30 +76,93 @@ export default function protocolTest() {
       expect(decodeReplay(null)).assertNull();
     });
 
-    it('decodesTheWorkspaceList', 0, () => {
+    it('decodesTheWorkspaceListInTheShapeTheLocalSocketSends', 0, () => {
+      // Verified against a real cmux on 2026-12-29: a terminal's id is "id",
+      // the answer has no host_status, and groups travel beside the workspaces.
       const result = decodeWorkspaceList(parse(`{
         "workspaces": [
-          { "id": "w1", "title": "api", "is_selected": true, "is_pinned": true, "has_unread": true, "unread_count": 3,
-            "last_activity_at": 1700000000, "preview": "done", "current_directory": "/tmp",
-            "terminals": [{ "surface_id": "s1", "title": "zsh" }] },
-          { "id": "w2", "title": "docs", "terminals": [] },
+          { "id": "w1", "title": "api", "window_id": null, "description": null, "is_selected": true, "is_pinned": true,
+            "has_unread": true, "unread_count": 3, "last_activity_at": 1700000000.5, "preview": null, "preview_at": null,
+            "group_id": "g1", "custom_color": null, "current_directory": "/tmp", "simulators": [],
+            "surfaces": [{ "surface_id": "s1", "kind": "terminal", "title": "zsh", "is_focused": false, "file_path": null },
+                         { "surface_id": "b1", "kind": "browser", "title": "docs", "is_focused": false, "file_path": null }],
+            "terminals": [{ "id": "s0", "title": "first", "current_directory": "/tmp", "is_ready": true, "is_focused": false,
+                            "agent_source": null, "agent_state": null },
+                          { "id": "s1", "title": "zsh", "current_directory": "/tmp", "is_ready": true, "is_focused": true,
+                            "agent_source": "claude", "agent_state": "running" }] },
+          { "id": "w2", "title": "docs", "group_id": null, "preview": null, "terminals": [] },
           { "title": "no id" }
         ],
-        "host_status": { "mac_display_name": "Studio", "terminal_fidelity": "render_grid",
-          "workspace_count": 2, "capabilities": ["terminal.render_grid.v1"] }
+        "groups": [{ "id": "g1", "name": "cmux-Harmony", "is_collapsed": false, "member_workspace_ids": ["w1"] }]
       }`));
       expect(result.workspaces.length).assertEqual(2);
       expect(result.workspaces[0].id).assertEqual('w1');
       expect(result.workspaces[0].isSelected).assertTrue();
       expect(result.workspaces[0].unreadCount).assertEqual(3);
-      expect(result.workspaces[0].terminals.length).assertEqual(1);
-      expect(result.workspaces[0].terminals[0].surfaceId).assertEqual('s1');
+      expect(result.workspaces[0].groupId).assertEqual('g1');
+      expect(result.workspaces[0].preview).assertEqual('');
+      expect(result.workspaces[0].terminals.length).assertEqual(2);
+      expect(result.workspaces[0].terminals[0].surfaceId).assertEqual('s0');
+      expect(result.workspaces[0].terminals[1].surfaceId).assertEqual('s1');
+      expect(result.workspaces[0].terminals[1].isFocused).assertTrue();
+      expect(result.workspaces[1].groupId).assertEqual('');
       expect(result.workspaces[1].terminals.length).assertEqual(0);
+      expect(result.groups.length).assertEqual(1);
+      expect(result.groups[0].name).assertEqual('cmux-Harmony');
+      expect(result.hostStatus).assertNull();
+    });
+
+    it('primaryTerminalPrefersTheFocusedTerminal', 0, () => {
+      const result = decodeWorkspaceList(parse(`{
+        "workspaces": [
+          { "id": "w1", "terminals": [{ "id": "a" }, { "id": "b", "is_focused": true }, { "id": "c" }] },
+          { "id": "w2", "terminals": [{ "id": "a" }, { "id": "c" }] },
+          { "id": "w3", "terminals": [] }
+        ],
+        "groups": []
+      }`));
+      const first = primaryTerminal(result.workspaces[0]);
+      const second = primaryTerminal(result.workspaces[1]);
+      expect(first !== null && first.surfaceId === 'b').assertTrue();
+      expect(second !== null && second.surfaceId === 'a').assertTrue();
+      expect(primaryTerminal(result.workspaces[2])).assertNull();
+      expect(primaryTerminal(null)).assertNull();
+    });
+
+    it('readsAHostStatusWhenTheListCarriesOne', 0, () => {
+      const result = decodeWorkspaceList(parse(`{
+        "workspaces": [],
+        "host_status": { "mac_display_name": "Studio", "terminal_fidelity": "render_grid",
+          "workspace_count": 2, "capabilities": ["terminal.render_grid.v1"] }
+      }`));
       expect(result.hostStatus !== null).assertTrue();
       if (result.hostStatus !== null) {
         expect(result.hostStatus.macDisplayName).assertEqual('Studio');
         expect(result.hostStatus.capabilities[0]).assertEqual('terminal.render_grid.v1');
       }
+    });
+
+    it('aReadOnlyPairingMayOnlySendWhatChangesNothing', 0, () => {
+      expect(allowsReadOnly('mobile.host.status', null)).assertTrue();
+      expect(allowsReadOnly('mobile.workspace.list', null)).assertTrue();
+      expect(allowsReadOnly('feed.list', parse('{"pending_only":true}'))).assertTrue();
+      expect(allowsReadOnly('gateway.status', null)).assertTrue();
+      expect(allowsReadOnly('gateway.ping', null)).assertTrue();
+      // The live screen is fine; a viewport report re-lays the terminal out on the Mac.
+      expect(allowsReadOnly('mobile.terminal.replay', parse('{"surface_id":"s1","anchor":"screen","max_scrollback_rows":0}'))).assertTrue();
+      expect(allowsReadOnly('mobile.terminal.replay', parse('{"surface_id":"s1","anchor":"screen","client_id":"phone-1","viewport_columns":60,"viewport_rows":30}'))).assertFalse();
+      expect(allowsReadOnly('workspace.select', parse('{"workspace_id":"w1"}'))).assertFalse();
+      expect(allowsReadOnly('workspace.action', parse('{"workspace_id":"w1","action":"mark_read"}'))).assertFalse();
+      expect(allowsReadOnly('workspace.create', parse('{"title":"x"}'))).assertFalse();
+      expect(allowsReadOnly('workspace.close', parse('{"workspace_id":"w1"}'))).assertFalse();
+      expect(allowsReadOnly('workspace.rename', parse('{"workspace_id":"w1","title":"x"}'))).assertFalse();
+      expect(allowsReadOnly('mobile.terminal.input', parse('{"surface_id":"s1","text":"ls"}'))).assertFalse();
+      expect(allowsReadOnly('mobile.terminal.paste', parse('{"surface_id":"s1","text":"ls"}'))).assertFalse();
+      expect(allowsReadOnly('feed.permission.reply', parse('{"request_id":"r1","mode":"once"}'))).assertFalse();
+      expect(allowsReadOnly('feed.question.reply', parse('{"request_id":"r1","selections":["a"]}'))).assertFalse();
+      expect(allowsReadOnly('feed.exit_plan.reply', parse('{"request_id":"r1","mode":"autoAccept"}'))).assertFalse();
+      expect(allowsReadOnly('mobile.terminal.scroll', parse('{"surface_id":"s1"}'))).assertFalse();
+      expect(allowsReadOnly('some.future.method', null)).assertFalse();
     });
 
     it('decodesTheFeedKeepingOnlyActionableItems', 0, () => {

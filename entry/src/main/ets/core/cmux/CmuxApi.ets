@@ -3,16 +3,20 @@ import { ViewportReport } from '../terminal/SharedSizing';
 
 /**
  * Replay params. The viewport fields take part in cmux's shared sizing when
- * client_id is set; empty values mean "no size report".
+ * client_id is set. Without a report they are left out entirely, as the
+ * official client does: cmux reads "client_id and the dimensions travel
+ * together or not at all".
  */
 interface ReplayParams {
   surface_id: string;
   anchor: string;
-  client_id: string;
-  viewport_columns: number;
-  viewport_rows: number;
-  device_kind: string;
-  device_name: string;
+  /** History rows to include; 0 for the live screen only. */
+  max_scrollback_rows: number;
+  client_id?: string;
+  viewport_columns?: number;
+  viewport_rows?: number;
+  device_kind?: string;
+  device_name?: string;
 }
 
 interface SurfaceTextParams {
@@ -92,17 +96,24 @@ export class CmuxApi {
    * terminal.render_grid.screen_anchor.v1). With a viewport report, cmux lays
    * the terminal out at the reported size while reports keep coming (shared
    * sizing), so the text reflows to this device's width.
+   *
+   * scrollbackRows bounds the history in the answer. Without the limit a real
+   * cmux sends the whole scrollback (thousands of spans, 1–2 MB and a tenth of
+   * a second of its main thread per poll) that this app does not draw.
    */
-  replay(surfaceId: string, screenAnchor: boolean, report: ViewportReport | null): Promise<RpcResult> {
+  replay(surfaceId: string, screenAnchor: boolean, report: ViewportReport | null, scrollbackRows: number = 0): Promise<RpcResult> {
     const params: ReplayParams = {
       surface_id: surfaceId,
       anchor: screenAnchor ? 'screen' : 'viewport',
-      client_id: report === null ? '' : report.client_id,
-      viewport_columns: report === null ? 0 : report.viewport_columns,
-      viewport_rows: report === null ? 0 : report.viewport_rows,
-      device_kind: report === null ? '' : report.device_kind,
-      device_name: report === null ? '' : report.device_name
+      max_scrollback_rows: Math.max(0, Math.floor(scrollbackRows))
     };
+    if (report !== null) {
+      params.client_id = report.client_id;
+      params.viewport_columns = report.viewport_columns;
+      params.viewport_rows = report.viewport_rows;
+      params.device_kind = report.device_kind;
+      params.device_name = report.device_name;
+    }
     return this.conn.request('mobile.terminal.replay', params);
   }
 

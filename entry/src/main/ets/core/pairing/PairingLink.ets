@@ -3,6 +3,8 @@ export interface PairingInfo {
   port: number;
   token: string;
   name: string;
+  /** A read-only pairing never changes anything on the Mac (link parameter ro=1). */
+  readOnly: boolean;
 }
 
 interface WebParts {
@@ -55,7 +57,8 @@ export function parsePairingText(text: string): PairingInfo | null {
     host: host,
     port: Math.floor(port),
     token: token,
-    name: params.get('n') ?? ''
+    name: params.get('n') ?? '',
+    readOnly: params.get('ro') === '1'
   };
   return info;
 }

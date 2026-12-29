@@ -23,8 +23,18 @@ node="$studio/tools/node/node.exe"
 hvigor="$studio/tools/hvigor/bin/hvigorw.js"
 
 echo "==> compiling the app and its tests with the ArkTS compiler"
-"$node" "$hvigor" --mode module -p module=entry@default -p isLocalTest=true \
-  -p coverage=false --no-daemon UnitTestBuild | grep -E "BUILD|ERROR|Error Message" || true
+# Keep the build's exit status: a failed compile must stop here, before the
+# looser TypeScript transpile in the runner reports the tests as passing.
+build_log="$(mktemp)"
+if ! "$node" "$hvigor" --mode module -p module=entry@default -p isLocalTest=true \
+    -p coverage=false --no-daemon UnitTestBuild >"$build_log" 2>&1; then
+  grep -E "ERROR|Error Message|COMPILE RESULT" "$build_log" || cat "$build_log"
+  rm -f "$build_log"
+  echo "ArkTS build failed" >&2
+  exit 1
+fi
+grep -E "BUILD|ERROR|Error Message" "$build_log" || true
+rm -f "$build_log"
 
 echo "==> running the unit tests"
 node tools/run-native-tests.js

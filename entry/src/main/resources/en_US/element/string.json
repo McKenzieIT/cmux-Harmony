@@ -64,6 +64,7 @@
     { "name": "terminal_loading", "value": "Loading terminal…" },
     { "name": "terminal_no_surface", "value": "This workspace has no terminal to show" },
     { "name": "terminal_offline", "value": "Waiting for connection…" },
+    { "name": "terminal_not_ready", "value": "This terminal has no screen yet (not ready); waiting…" },
     { "name": "terminal_too_wide", "value": "This terminal is %d columns wide; fitting it would be too small, so the font size is fixed. Scroll to pan." },
     { "name": "terminal_zoom_hint", "value": "Pinch to change the font size" },
 
@@ -81,6 +82,13 @@
     { "name": "ws_close_confirm", "value": "Closing ends this workspace and its terminals on the Mac." },
     { "name": "ws_name_required", "value": "The name cannot be empty" },
     { "name": "ws_create", "value": "Create" },
-    { "name": "ws_ok", "value": "OK" }
+    { "name": "ws_ok", "value": "OK" },
+    { "name": "pairing_read_only", "value": "Read-only pairing" },
+    { "name": "pairing_read_only_hint", "value": "Only watch: nothing on the Mac changes. No switching workspaces, typing or answering approvals" },
+    { "name": "ro_badge", "value": "Read-only" },
+    { "name": "rw_badge", "value": "Control" },
+    { "name": "ro_on", "value": "Read-only: nothing on the Mac will change" },
+    { "name": "ro_off", "value": "Control: opening a workspace selects it on the Mac, and input is sent" },
+    { "name": "terminal_read_only", "value": "Read-only: input is off" }
   ]
 }

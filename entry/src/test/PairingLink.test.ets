@@ -60,5 +60,17 @@ export default function pairingLinkTest() {
       expect(parsePairingText('hello')).assertNull();
       expect(parsePairingText('')).assertNull();
     });
+
+    it('readsTheReadOnlyFlag', 0, () => {
+      const plain = parsePairingText('cmux-harmony://pair?v=1&h=192.168.1.5&p=9477&t=' + TOKEN);
+      expect(plain !== null && plain.readOnly).assertFalse();
+      const ro = parsePairingText('http://192.168.1.5:9477/#v=1&t=' + TOKEN + '&n=Mac&ro=1');
+      expect(ro !== null).assertTrue();
+      if (ro !== null) {
+        expect(ro.readOnly).assertTrue();
+      }
+      const notOne = parsePairingText('cmux-harmony://pair?v=1&h=h&p=1&t=' + TOKEN + '&ro=0');
+      expect(notOne !== null && notOne.readOnly).assertFalse();
+    });
   });
 }

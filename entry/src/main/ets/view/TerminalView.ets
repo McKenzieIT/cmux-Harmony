@@ -108,7 +108,8 @@ export struct TerminalView {
   /** True when the terminal is being laid out at this screen's size. */
   private phoneWidthActive(): boolean {
     const host = this.store.host;
-    return this.store.phoneWidth && host !== null && supportsSharedSizing(host.capabilities);
+    // Phone-width reports a viewport, which re-lays the terminal out on the Mac.
+    return !this.store.readOnly && this.store.phoneWidth && host !== null && supportsSharedSizing(host.capabilities);
   }
 
   /**
@@ -202,9 +203,11 @@ export struct TerminalView {
     }
     const grid = decodeReplay(res.result);
     if (grid === null) {
-      this.status = 'unexpected replay payload';
+      // cmux answers ok with no render_grid while a terminal has no live
+      // surface yet (a workspace being restored): keep what is drawn and ask again.
+      this.status = RES.string('terminal_not_ready');
       this.loading = false;
-      return 2000;
+      return 1500;
     }
     // Ask before apply(): afterwards the model already has the frame's shape.
     const reshaped = this.model.reshapes(grid);
@@ -530,6 +533,62 @@ export struct TerminalView {
     this.poller.kick();
   }
 
+  /** The key bar and the input row; shown unless the pairing is read-only. */
+  @Builder
+  inputBars() {
+    Scroll() {
+      Row({ space: 6 }) {
+        ForEach(KEYS, (k: KeyDef) => {
+          Button(k.label)
+            .fontSize(13)
+            .height(34)
+            .fontColor($r('app.color.text_primary'))
+            .backgroundColor($r('app.color.background'))
+            .onClick(() => {
+              this.sendKey(k.seq);
+            })
+        }, (k: KeyDef): string => k.label)
+      }
+      .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+    }
+    .width('100%')
+    .scrollable(ScrollDirection.Horizontal)
+    .scrollBar(BarState.Off)
+    .backgroundColor($r('app.color.surface'))
+
+    Row({ space: 8 }) {
+      TextInput({ text: this.draft!!, placeholder: $r('app.string.terminal_input_hint') })
+        .layoutWeight(1)
+        .height(40)
+        .fontSize(14)
+        .fontColor($r('app.color.text_primary'))
+        .backgroundColor($r('app.color.background'))
+        .borderRadius(8)
+        .enterKeyType(EnterKeyType.Send)
+        .onSubmit(() => {
+          this.send(true);
+        })
+      Button($r('app.string.terminal_send'), { type: ButtonType.Capsule })
+        .height(40)
+        .fontSize(13)
+        .onClick(() => {
+          this.send(true);
+        })
+      Button($r('app.string.terminal_paste'), { type: ButtonType.Capsule })
+        .height(40)
+        .fontSize(13)
+        .fontColor($r('app.color.text_primary'))
+        .backgroundColor($r('app.color.background'))
+        .onClick(() => {
+          this.send(false);
+        })
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+    .alignItems(VerticalAlign.Center)
+    .backgroundColor($r('app.color.surface'))
+  }
+
   build() {
     NavDestination() {
       Column() {
@@ -545,20 +604,22 @@ export struct TerminalView {
             .onClick(() => {
               this.pickTerminal();
             })
-          Row({ space: 4 }) {
-            Text($r('app.string.terminal_phone_width'))
-              .fontSize(12)
-              .fontColor($r('app.color.text_secondary'))
-            Toggle({ type: ToggleType.Switch, isOn: this.store.phoneWidth })
-              .selectedColor($r('app.color.accent'))
-              .onChange((on: boolean) => {
-                if (on !== this.store.phoneWidth) {
-                  this.setPhoneWidth(on);
-                }
-              })
+          if (!this.store.readOnly) {
+            Row({ space: 4 }) {
+              Text($r('app.string.terminal_phone_width'))
+                .fontSize(12)
+                .fontColor($r('app.color.text_secondary'))
+              Toggle({ type: ToggleType.Switch, isOn: this.store.phoneWidth })
+                .selectedColor($r('app.color.accent'))
+                .onChange((on: boolean) => {
+                  if (on !== this.store.phoneWidth) {
+                    this.setPhoneWidth(on);
+                  }
+                })
+            }
+            .alignItems(VerticalAlign.Center)
+            .margin({ right: 8 })
           }
-          .alignItems(VerticalAlign.Center)
-          .margin({ right: 8 })
           Button('A−')
             .fontSize(14)
             .height(32)
@@ -678,57 +739,17 @@ export struct TerminalView {
         .layoutWeight(1)
         .backgroundColor(FALLBACK_BG)
 
-        Scroll() {
-          Row({ space: 6 }) {
-            ForEach(KEYS, (k: KeyDef) => {
-              Button(k.label)
-                .fontSize(13)
-                .height(34)
-                .fontColor($r('app.color.text_primary'))
-                .backgroundColor($r('app.color.background'))
-                .onClick(() => {
-                  this.sendKey(k.seq);
-                })
-            }, (k: KeyDef): string => k.label)
-          }
-          .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+        if (this.store.readOnly) {
+          // A read-only pairing watches: no keys, no input, nothing leaves the phone.
+          Text($r('app.string.terminal_read_only'))
+            .fontSize(12)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+            .backgroundColor($r('app.color.surface'))
+        } else {
+          this.inputBars()
         }
-        .width('100%')
-        .scrollable(ScrollDirection.Horizontal)
-        .scrollBar(BarState.Off)
-        .backgroundColor($r('app.color.surface'))
-
-        Row({ space: 8 }) {
-          TextInput({ text: this.draft!!, placeholder: $r('app.string.terminal_input_hint') })
-            .layoutWeight(1)
-            .height(40)
-            .fontSize(14)
-            .fontColor($r('app.color.text_primary'))
-            .backgroundColor($r('app.color.background'))
-            .borderRadius(8)
-            .enterKeyType(EnterKeyType.Send)
-            .onSubmit(() => {
-              this.send(true);
-            })
-          Button($r('app.string.terminal_send'), { type: ButtonType.Capsule })
-            .height(40)
-            .fontSize(13)
-            .onClick(() => {
-              this.send(true);
-            })
-          Button($r('app.string.terminal_paste'), { type: ButtonType.Capsule })
-            .height(40)
-            .fontSize(13)
-            .fontColor($r('app.color.text_primary'))
-            .backgroundColor($r('app.color.background'))
-            .onClick(() => {
-              this.send(false);
-            })
-        }
-        .width('100%')
-        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-        .alignItems(VerticalAlign.Center)
-        .backgroundColor($r('app.color.surface'))
       }
       .width('100%')
       .height('100%')

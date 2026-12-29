@@ -10,6 +10,12 @@
 // hypium-style tests.
 //
 //   node tools/run-native-tests.js       (needs DEVECO_CLI_STUDIO_PATH)
+//   node tools/run-native-tests.js --capture FILE
+//
+// --capture skips the unit tests and instead runs the native app's decoders
+// over frames recorded from a real cmux by tools/live-probe.js --capture,
+// checking them against the web client's decoders (proto.js) on the same
+// frames: the two are meant to be mirrors.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -18,6 +24,13 @@ const { spawnSync } = require('child_process');
 const repo = path.resolve(__dirname, '..');
 const mainSrc = path.join(repo, 'entry', 'src', 'main', 'ets');
 const testSrc = path.join(repo, 'entry', 'src', 'test');
+
+const captureArg = process.argv.indexOf('--capture');
+const captureFile = captureArg >= 0 ? process.argv[captureArg + 1] : '';
+if (captureArg >= 0 && !captureFile) {
+  console.error('--capture needs a file written by tools/live-probe.js --capture');
+  process.exit(2);
+}
 
 function findTsc() {
   if (process.env.CMUX_TSC) return process.env.CMUX_TSC;
@@ -65,6 +78,82 @@ module.exports = { describe, it, expect, __suites: suites };
 function copyAsTs(from, to) {
   fs.mkdirSync(path.dirname(to), { recursive: true });
   fs.copyFileSync(from, to);
+}
+
+// ------------------------------------------------------------- --capture
+
+let captureProblems = 0;
+
+/** Runs the ArkTS decoders (transpiled into outDir) over recorded frames and compares with proto.js. */
+function decodeCapture(outDir) {
+  const P = require(path.join(repo, 'gateway', 'internal', 'web', 'static', 'proto.js'));
+  const protocol = require(path.join(outDir, 'model', 'CmuxProtocol.js'));
+  const { GridModel, ApplyResult } = require(path.join(outDir, 'core', 'terminal', 'GridModel.js'));
+  const { spanWidth } = require(path.join(outDir, 'core', 'terminal', 'Cluster.js'));
+  const capture = JSON.parse(fs.readFileSync(captureFile, 'utf8'));
+  const frames = capture.frames || {};
+  const say = (ok, msg) => { if (!ok) captureProblems++; console.log('  ' + (ok ? 'OK   ' : 'FAIL ') + msg); };
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const pick = (o, keys) => { const r = {}; for (const k of keys) r[k] = o[k]; return r; };
+  console.log('capture from ' + capture.meta.host + ' at ' + capture.meta.at);
+
+  // hello / host status
+  const hello = frames.hello ? P.decodeGateway(frames.hello) : null;
+  const helloHost = hello && hello.upstream ? protocol.decodeHostStatus(hello.upstream.hostStatus) : null;
+  const webHelloHost = hello && hello.upstream ? P.decodeHostStatus(hello.upstream.hostStatus) : null;
+  say(!!hello && hello.event === 'hello', 'hello frame decodes (gateway ' + (frames.hello.data || {}).gateway_version + ')');
+  say(same(helloHost, webHelloHost), 'hello host_status: ArkTS and web decode identically (' + (helloHost ? helloHost.capabilities.length : 0) + ' capabilities)');
+
+  if (frames.host_status) {
+    const a = protocol.decodeHostStatus(frames.host_status);
+    const b = P.decodeHostStatus(frames.host_status);
+    say(same(a, b), 'mobile.host.status: ' + a.workspaceCount + ' workspaces, fidelity ' + a.terminalFidelity);
+  }
+
+  if (frames.workspace_list) {
+    const a = protocol.decodeWorkspaceList(frames.workspace_list);
+    const b = P.decodeWorkspaceList(frames.workspace_list);
+    const WS = ['id', 'title', 'isSelected', 'isPinned', 'hasUnread', 'unreadCount', 'lastActivityAt', 'preview', 'currentDirectory', 'groupId', 'terminals'];
+    const sameWs = a.workspaces.length === b.workspaces.length && a.workspaces.every((w, i) => same(pick(w, WS), pick(b.workspaces[i], WS)));
+    const sameGroups = same(a.groups, b.groups);
+    say(sameWs && sameGroups, 'mobile.workspace.list: ' + a.workspaces.length + ' workspaces (' + a.workspaces.reduce((n, w) => n + w.terminals.length, 0) + ' terminals, ' + a.workspaces.filter((w) => w.terminals.some((t) => t.isFocused)).length + ' with a focused one), ' + a.groups.length + ' groups');
+    const primary = a.workspaces.filter((w) => protocol.primaryTerminal(w) !== null).length;
+    say(primary === a.workspaces.filter((w) => w.terminals.length > 0).length, 'primaryTerminal resolves for every workspace that has a terminal (' + primary + ')');
+  }
+
+  for (const r of frames.replays || []) {
+    const title = JSON.stringify(r.title || r.surface_id);
+    if (!r.result || !r.result.render_grid) {
+      say(r.error === null || r.error === undefined, 'replay ' + title + ': ok without a grid (terminal not ready) — handled, not an error');
+      continue;
+    }
+    const a = protocol.decodeReplay(r.result);
+    const b = P.decodeReplay(r.result);
+    if (!a || !b) { say(false, 'replay ' + title + ': decoder returned null (ArkTS ' + !!a + ', web ' + !!b + ')'); continue; }
+    const G = ['columns', 'rows', 'full', 'styles', 'rowSpans', 'clearedRows', 'cursor', 'renderEpoch', 'renderRevision', 'stateSeq', 'foreground', 'background', 'activeScreen', 'historyRows', 'scrollbackRows'];
+    const equal = same(pick(a, G), pick(b, G));
+    const overflow = a.rowSpans.filter((s) => s.column + spanWidth(s.text) > a.columns || s.row >= a.rows).length;
+    const m = new GridModel();
+    const first = m.apply(a);
+    const second = m.apply(protocol.decodeReplay(r.result));
+    const limited = !r.params || !r.params.max_scrollback_rows ? 0 : a.scrollbackRows;
+    say(equal && overflow === 0 && first === ApplyResult.Changed && second === ApplyResult.Unchanged && limited === 0,
+      'replay ' + title + ': ' + a.columns + 'x' + a.rows + ', ' + a.rowSpans.length + ' spans (' + overflow + ' outside), ' + a.styles.length + ' styles, ' + a.scrollbackRows + ' scrollback rows; ArkTS and web agree; GridModel ' + first + ' then ' + second);
+  }
+
+  if (frames.feed_list) {
+    const a = protocol.decodeFeedList(frames.feed_list);
+    const b = P.decodeFeedList(frames.feed_list);
+    const F = ['id', 'kind', 'requestId', 'toolName', 'toolInput', 'workspaceId', 'surfaceId', 'questions', 'defaultMode', 'planSummary'];
+    say(a.length === b.length && a.every((x, i) => same(pick(x, F), pick(b[i], F))), 'feed.list: ' + a.length + ' pending items decode identically');
+  }
+
+  const events = frames.events || [];
+  if (events.length) {
+    const decoded = events.filter((e) => e.type === 'event').map((e) => [protocol.decodeEvent(e), P.decodeEvent(e)]);
+    say(decoded.every(([a, b]) => same(a, b)), 'events: ' + decoded.length + ' decode identically (' + (events.length - decoded.length) + ' other frames)');
+  }
+  console.log('\n' + (captureProblems ? captureProblems + ' problem(s)' : 'no problems'));
 }
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'cmux-harmony-native-tests-'));
@@ -141,6 +230,11 @@ try {
   }
 
   // 4. Run.
+  if (captureFile) {
+    decodeCapture(path.join(out, 'main', 'ets'));
+    process.exitCode = captureProblems ? 1 : 0;
+    throw new Error('__done__');
+  }
   const Module = require('module');
   const originalResolve = Module._resolveFilename;
   Module._resolveFilename = function (request, ...rest) {
@@ -168,7 +262,7 @@ try {
     process.exitCode = failed ? 1 : 0;
   })().catch((e) => { console.error(e); process.exitCode = 2; });
 } catch (e) {
-  if (e && e.message !== '__abort__') {
+  if (e && e.message !== '__abort__' && e && e.message !== '__done__') {
     console.error(e);
     process.exitCode = 2;
   }

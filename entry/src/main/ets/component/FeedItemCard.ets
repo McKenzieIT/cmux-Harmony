@@ -114,7 +114,7 @@ export struct FeedItemCard {
       .fontColor(danger ? $r('app.color.danger') : $r('app.color.text_primary'))
       .backgroundColor($r('app.color.background'))
       .margin({ right: 8, bottom: 4 })
-      .enabled(!this.sending)
+      .enabled(!this.sending && !this.store.readOnly)
       .onClick(() => {
         this.reply(mode);
       })
@@ -135,6 +135,14 @@ export struct FeedItemCard {
             .fontColor($r('app.color.text_secondary'))
         }
         Blank()
+        if (this.store.readOnly) {
+          Text($r('app.string.ro_badge'))
+            .fontSize(11)
+            .fontColor($r('app.color.on_accent'))
+            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+            .borderRadius(4)
+            .backgroundColor($r('app.color.accent'))
+        }
         if (this.item.surfaceId !== '') {
           Text($r('app.string.feed_open_terminal'))
             .fontSize(11)
@@ -243,7 +251,7 @@ export struct FeedItemCard {
         Button($r('app.string.feed_submit'), { type: ButtonType.Capsule })
           .height(36)
           .fontSize(13)
-          .enabled(!this.sending && this.selected.length > 0)
+          .enabled(!this.sending && !this.store.readOnly && this.selected.length > 0)
           .onClick(() => {
             this.submit();
           })

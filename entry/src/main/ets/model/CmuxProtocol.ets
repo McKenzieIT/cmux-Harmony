@@ -165,6 +165,14 @@ export interface HostStatus {
 export interface WorkspaceTerminal {
   surfaceId: string;
   title: string;
+  /** The terminal the Mac has focused; the one to open first. */
+  isFocused: boolean;
+}
+
+export interface WorkspaceGroup {
+  id: string;
+  name: string;
+  isCollapsed: boolean;
 }
 
 export interface Workspace {
@@ -177,11 +185,15 @@ export interface Workspace {
   lastActivityAt: number;
   preview: string;
   currentDirectory: string;
+  /** Empty when the workspace is not in a group. */
+  groupId: string;
   terminals: WorkspaceTerminal[];
 }
 
 export interface WorkspaceListResult {
   workspaces: Workspace[];
+  groups: WorkspaceGroup[];
+  /** The local socket's answer carries none (hello does), so this is usually null. */
   hostStatus: HostStatus | null;
 }
 
@@ -200,17 +212,41 @@ export function decodeHostStatus(value: Object | null | undefined): HostStatus |
   return status;
 }
 
-function decodeWorkspace(rec: JsonRecord): Workspace {
-  const terminals: WorkspaceTerminal[] = [];
-  for (const t of recordList(rec['terminals'])) {
+/**
+ * The terminals of a workspace. In cmux's workspace list a terminal's id is
+ * "id" (surfaces[] calls the same thing "surface_id"), and it is what
+ * mobile.terminal.replay takes as surface_id.
+ */
+function decodeTerminals(value: Object | null | undefined): WorkspaceTerminal[] {
+  const out: WorkspaceTerminal[] = [];
+  for (const t of recordList(value)) {
+    const surfaceId: string = asOptString(t['surface_id']) ?? asString(t['id']);
     const terminal: WorkspaceTerminal = {
-      surfaceId: asString(t['surface_id']),
-      title: asString(t['title'])
+      surfaceId: surfaceId,
+      title: asString(t['title']),
+      isFocused: asBool(t['is_focused'])
     };
     if (terminal.surfaceId !== '') {
-      terminals.push(terminal);
+      out.push(terminal);
     }
   }
+  return out;
+}
+
+function decodeGroups(value: Object | null | undefined): WorkspaceGroup[] {
+  const out: WorkspaceGroup[] = [];
+  for (const g of recordList(value)) {
+    const group: WorkspaceGroup = {
+      id: asString(g['id']),
+      name: asString(g['name']),
+      isCollapsed: asBool(g['is_collapsed'])
+    };
+    out.push(group);
+  }
+  return out;
+}
+
+function decodeWorkspace(rec: JsonRecord): Workspace {
   const ws: Workspace = {
     id: asString(rec['id']),
     title: asString(rec['title']),
@@ -221,14 +257,15 @@ function decodeWorkspace(rec: JsonRecord): Workspace {
     lastActivityAt: asNumber(rec['last_activity_at']),
     preview: asString(rec['preview']),
     currentDirectory: asString(rec['current_directory']),
-    terminals: terminals
+    groupId: asString(rec['group_id']),
+    terminals: decodeTerminals(rec['terminals'])
   };
   return ws;
 }
 
-/** Decodes mobile.workspace.list, which also carries the host status. */
+/** Decodes mobile.workspace.list. The local socket's answer carries no host status; hello does. */
 export function decodeWorkspaceList(result: Object | null | undefined): WorkspaceListResult {
-  const out: WorkspaceListResult = { workspaces: [], hostStatus: null };
+  const out: WorkspaceListResult = { workspaces: [], groups: [], hostStatus: null };
   const rec = asRecord(result);
   if (rec === null) {
     return out;
@@ -239,8 +276,22 @@ export function decodeWorkspaceList(result: Object | null | undefined): Workspac
       out.workspaces.push(ws);
     }
   }
+  out.groups = decodeGroups(rec['groups']);
   out.hostStatus = decodeHostStatus(rec['host_status']);
   return out;
+}
+
+/** The terminal to open in a workspace: the one the Mac has focused, else the first. */
+export function primaryTerminal(ws: Workspace | null): WorkspaceTerminal | null {
+  if (ws === null || ws.terminals.length === 0) {
+    return null;
+  }
+  for (const t of ws.terminals) {
+    if (t.isFocused) {
+      return t;
+    }
+  }
+  return ws.terminals[0];
 }
 
 // ---------------------------------------------------------------------------
@@ -386,4 +437,32 @@ export function decodeEvent(rec: JsonRecord): CmuxEvent | null {
     surfaceId: asOptString(rec['surface_id'])
   };
   return ev;
+}
+
+// ---------------------------------------------------------------------------
+// Read-only pairings
+// ---------------------------------------------------------------------------
+
+const READ_ONLY_METHODS: string[] = [
+  'mobile.host.status', 'mobile.workspace.list', 'feed.list'
+];
+
+/**
+ * Whether a read-only pairing may send this request. A read-only pairing never
+ * changes anything on the Mac: it does not select workspaces, type, answer
+ * approvals, manage workspaces, or report a viewport (that would re-lay the
+ * terminal out on the Mac). Pure logic, so it is unit-tested.
+ */
+export function allowsReadOnly(method: string, params: Object | null | undefined): boolean {
+  if (method.startsWith('gateway.')) {
+    return true;
+  }
+  if (READ_ONLY_METHODS.indexOf(method) >= 0) {
+    return true;
+  }
+  if (method === 'mobile.terminal.replay') {
+    const rec = asRecord(params);
+    return rec === null || asString(rec['client_id']) === '';
+  }
+  return false;
 }

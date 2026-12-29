@@ -52,6 +52,11 @@ type demoTerminal struct {
 	// reported is the last size report from a client and when it arrived.
 	reported   viewport
 	reportedAt time.Time
+	// captures counts grids sent, like a real cmux's render_revision: it moves
+	// on every fetch, idle or not.
+	captures int64
+	// workspaceID is echoed in replay answers, as the real cmux does.
+	workspaceID string
 }
 
 type demoChoice struct {
@@ -70,9 +75,18 @@ type demoWorkspace struct {
 	pinned     bool
 	lastActive time.Time
 	terminals  []*demoTerminal
+	/** Group id, "" when the workspace is ungrouped. */
+	group string
+	/** Index into terminals of the one the Mac has focused. */
+	focused int
 }
 
 type demoFeedItem map[string]any
+
+// The demo's groups, as mobile.workspace.list reports them beside the workspaces.
+var demoGroups = []map[string]any{
+	{"id": "grp-work", "name": "工作", "is_collapsed": false, "member_workspace_ids": []string{"ws-api", "ws-docs"}, "is_pinned": false, "is_empty": false},
+}
 
 // Demo is a fake cmux with realistic data: workspaces, terminal grids that
 // change every second and pending approvals. It backs manual testing of the
@@ -80,13 +94,12 @@ type demoFeedItem map[string]any
 type Demo struct {
 	*Fake
 
-	mu           sync.Mutex
-	workspaces   []*demoWorkspace
-	terminals    map[string]*demoTerminal
-	feed         []demoFeedItem
-	baseRevision int64
-	selected     string
-	created      int
+	mu         sync.Mutex
+	workspaces []*demoWorkspace
+	terminals  map[string]*demoTerminal
+	feed       []demoFeedItem
+	selected   string
+	created    int
 }
 
 const demoColumns = 100
@@ -95,23 +108,23 @@ const demoRows = 30
 // NewDemo starts the demo fake on a loopback port.
 func NewDemo() *Demo {
 	d := &Demo{
-		Fake:         New(),
-		terminals:    map[string]*demoTerminal{},
-		baseRevision: 1000,
-		selected:     "ws-api",
+		Fake:      New(),
+		terminals: map[string]*demoTerminal{},
+		selected:  "ws-api",
 	}
 	now := time.Now()
-	apiTerm := &demoTerminal{surfaceID: "surf-api", title: "zsh", heading: "api-server", body: zshBody()}
-	docsTerm := &demoTerminal{surfaceID: "surf-docs", title: "zsh", heading: "docs-site", body: docsBody(), choice: docsChoice()}
-	dbTerm := &demoTerminal{surfaceID: "surf-db", title: "psql", heading: "迁移", body: dbBody()}
-	shTerm := &demoTerminal{surfaceID: "surf-db-sh", title: "zsh", heading: "数据迁移", body: zshBody()}
+	apiTerm := &demoTerminal{surfaceID: "surf-api", title: "zsh", heading: "api-server", body: zshBody(), workspaceID: "ws-api"}
+	docsTerm := &demoTerminal{surfaceID: "surf-docs", title: "zsh", heading: "docs-site", body: docsBody(), choice: docsChoice(), workspaceID: "ws-docs"}
+	dbTerm := &demoTerminal{surfaceID: "surf-db", title: "psql", heading: "迁移", body: dbBody(), workspaceID: "ws-db"}
+	shTerm := &demoTerminal{surfaceID: "surf-db-sh", title: "zsh", heading: "数据迁移", body: zshBody(), workspaceID: "ws-db"}
 	for _, t := range []*demoTerminal{apiTerm, docsTerm, dbTerm, shTerm} {
 		d.terminals[t.surfaceID] = t
 	}
 	d.workspaces = []*demoWorkspace{
-		{id: "ws-api", title: "api-server", directory: "~/work/api-server", preview: "✔ 15 passed, 1 failed", lastActive: now.Add(-20 * time.Second), pinned: true, terminals: []*demoTerminal{apiTerm}},
-		{id: "ws-docs", title: "docs-site", directory: "~/work/docs-site", preview: "Waiting for approval: npm run build", unread: 3, lastActive: now.Add(-5 * time.Second), terminals: []*demoTerminal{docsTerm}},
-		{id: "ws-db", title: "数据迁移", directory: "~/work/migration", preview: "SELECT count(*) FROM legacy.users;", lastActive: now.Add(-3 * time.Hour), terminals: []*demoTerminal{dbTerm, shTerm}},
+		{id: "ws-api", title: "api-server", directory: "~/work/api-server", preview: "✔ 15 passed, 1 failed", lastActive: now.Add(-20 * time.Second), pinned: true, terminals: []*demoTerminal{apiTerm}, group: "grp-work"},
+		{id: "ws-docs", title: "docs-site", directory: "~/work/docs-site", preview: "Waiting for approval: npm run build", unread: 3, lastActive: now.Add(-5 * time.Second), terminals: []*demoTerminal{docsTerm}, group: "grp-work"},
+		// A quiet workspace: no preview yet, and the Mac has its second terminal focused.
+		{id: "ws-db", title: "数据迁移", directory: "~/work/migration", lastActive: now.Add(-3 * time.Hour), terminals: []*demoTerminal{dbTerm, shTerm}, focused: 1},
 	}
 	d.feed = []demoFeedItem{
 		{
@@ -142,10 +155,9 @@ func NewDemo() *Demo {
 			"created_at": now.Add(-10 * time.Second).Format(time.RFC3339),
 		},
 	}
-	d.SetHostStatus(`{"mac_display_name":"McKenzie 的 Mac","mac_app_version":"0.65.2.2","terminal_fidelity":"render_grid",
-		"workspace_count":3,"capabilities":["terminal.replay.v1","terminal.render_grid.v1","terminal.render_grid.screen_anchor.v1","terminal.shared_sizing.v1","feed.v1","events.v1",
-		"workspace.actions.v1","workspace.metadata.v1","workspace.close.v1"]}`)
-
+	// The local socket's mobile.host.status, in the shape a real cmux sends:
+	// no app version (only the official channel has one), and the live count.
+	d.On("mobile.host.status", func(_ Request, reply ReplyFunc) { reply(true, d.hostStatus(), "", "") })
 	d.On("mobile.workspace.list", func(_ Request, reply ReplyFunc) { reply(true, d.workspaceList(), "", "") })
 	d.On("mobile.terminal.replay", d.replay)
 	d.On("mobile.terminal.input", d.input)
@@ -233,22 +245,60 @@ func dbBody() []demoLine {
 	}
 }
 
+func (d *Demo) hostStatus() map[string]any {
+	d.mu.Lock()
+	count := len(d.workspaces)
+	d.mu.Unlock()
+	return map[string]any{
+		"host_service":      map[string]any{"routes": []any{}, "port": nil, "is_running": false, "active_connection_count": 0, "configured_port": 58465, "last_error": nil, "pending_port_change": false, "uses_ephemeral_fallback": false},
+		"mac_display_name":  "McKenzie 的 Mac",
+		"mac_device_id":     "0B7F3C2A-5D1E-4C8B-9A6F-2E3D4C5B6A78",
+		"capabilities":      []string{"terminal.replay.v1", "terminal.render_grid.v1", "terminal.render_grid.screen_anchor.v1", "terminal.shared_sizing.v1", "feed.v1", "events.v1", "workspace.actions.v1", "workspace.metadata.v1", "workspace.close.v1", "workspace.groups.v1", "workspace.read_state.v1"},
+		"workspace_count":   count,
+		"terminal_fidelity": "render_grid",
+	}
+}
+
+// workspaceList answers mobile.workspace.list the way the local socket does
+// (checked against a real cmux, v0.65.2.2): a terminal's id is "id", the
+// surfaces list calls it "surface_id", groups travel beside the workspaces,
+// and there is no host_status.
 func (d *Demo) workspaceList() map[string]any {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	list := make([]any, 0, len(d.workspaces))
 	for _, ws := range d.workspaces {
 		terms := make([]any, 0, len(ws.terminals))
-		for _, t := range ws.terminals {
-			terms = append(terms, map[string]any{"surface_id": t.surfaceID, "title": t.title})
+		surfaces := make([]any, 0, len(ws.terminals))
+		for i, t := range ws.terminals {
+			focused := i == ws.focused
+			terms = append(terms, map[string]any{
+				"id": t.surfaceID, "title": t.title, "current_directory": ws.directory,
+				"is_ready": true, "is_focused": focused, "agent_source": nil, "agent_state": nil,
+			})
+			surfaces = append(surfaces, map[string]any{
+				"surface_id": t.surfaceID, "kind": "terminal", "title": t.title, "is_focused": focused, "file_path": nil,
+			})
+		}
+		var preview any
+		if ws.preview != "" {
+			preview = ws.preview
+		}
+		var group any
+		if ws.group != "" {
+			group = ws.group
 		}
 		list = append(list, map[string]any{
-			"id": ws.id, "title": ws.title, "current_directory": ws.directory, "preview": ws.preview,
-			"is_selected": ws.id == d.selected, "is_pinned": ws.pinned, "has_unread": ws.unread > 0, "unread_count": ws.unread,
-			"last_activity_at": ws.lastActive.Unix(), "terminals": terms,
+			"id": ws.id, "window_id": "win-1", "title": ws.title,
+			"description": nil, "description_truncated": false, "custom_color": nil,
+			"current_directory": ws.directory, "is_selected": ws.id == d.selected, "is_pinned": ws.pinned,
+			"group_id": group, "preview": preview, "preview_at": nil,
+			"last_activity_at": float64(ws.lastActive.UnixNano()) / 1e9,
+			"has_unread":       ws.unread > 0, "unread_count": ws.unread,
+			"terminals": terms, "surfaces": surfaces, "simulators": []any{},
 		})
 	}
-	return map[string]any{"workspaces": list, "host_status": json.RawMessage(d.HostStatusJSON())}
+	return map[string]any{"workspaces": list, "groups": demoGroups}
 }
 
 func (d *Demo) feedList() map[string]any {
@@ -322,8 +372,8 @@ func (d *Demo) createWorkspace(req Request, reply ReplyFunc) {
 	d.created++
 	id := fmt.Sprintf("ws-created-%d", d.created)
 	term := &demoTerminal{
-		surfaceID: fmt.Sprintf("surf-created-%d", d.created),
-		title:     "zsh", heading: p.Title, body: zshBody(),
+		surfaceID: fmt.Sprintf("surf-created-%d", d.created), workspaceID: id,
+		title: "zsh", heading: p.Title, body: zshBody(),
 	}
 	d.terminals[term.surfaceID] = term
 	ws := &demoWorkspace{
@@ -561,26 +611,29 @@ func (d *Demo) replay(req Request, reply ReplyFunc) {
 		return
 	}
 	now := time.Now()
+	var p viewport
+	_ = json.Unmarshal(req.Params, &p)
 	d.mu.Lock()
 	if t.choice == nil && !t.choiceAgain.IsZero() && now.After(t.choiceAgain) {
 		t.choice, t.choiceAgain = docsChoice(), time.Time{}
 	}
 	cols, rows := demoColumns, demoRows
-	if p := (struct {
-		viewport
-	}{}); json.Unmarshal(req.Params, &p) == nil && p.ClientID != "" && p.Columns > 0 && p.Rows > 0 {
-		t.reported = p.viewport.clamp()
+	if p.ClientID != "" && p.Columns > 0 && p.Rows > 0 {
+		t.reported = p.clamp()
 		t.reportedAt = now
 	}
 	if !t.reportedAt.IsZero() && now.Sub(t.reportedAt) <= reportTTL {
 		cols, rows = t.reported.Columns, t.reported.Rows
 	}
-	revision := d.baseRevision + now.Unix()
+	t.captures++
+	revision := t.captures
 	spans := t.grid(now, cols, rows)
 	d.mu.Unlock()
+	// The demo keeps no scrollback, whatever max_scrollback_rows asked for.
 	grid := map[string]any{
-		"format": "cmux.render-grid.v1", "surface_id": t.surfaceID, "state_seq": revision, "applied_input_sequence": 3,
+		"format": "cmux.render-grid.v1", "surface_id": t.surfaceID, "state_seq": 0,
 		"render_epoch": "demo-epoch", "render_revision": revision, "columns": cols, "rows": rows,
+		"row_space_revision": 1, "terminal_theme_revision": 1,
 		"cursor": map[string]any{"row": rows - 2, "column": t.cursorColumn(), "visible": true, "style": "block", "blinking": false},
 		"full":   true, "cleared_rows": []int{},
 		"styles":    demoStyleTable(),
@@ -588,10 +641,16 @@ func (d *Demo) replay(req Request, reply ReplyFunc) {
 		"terminal_foreground": "#D4D4D4", "terminal_background": "#1E1E1E",
 		"scrollback_rows": 0, "scrollback_spans": []any{}, "anchor": "screen", "scrolled_rows": 0, "history_rows": 0,
 	}
-	reply(true, map[string]any{
-		"surface_id": t.surfaceID, "render_grid": grid, "seq": revision, "columns": cols, "rows": rows,
-		"host_elapsed_ms": 1.8, "size_state": map[string]any{"stable": true}, "self_participant_id": "demo",
-	}, "", "")
+	result := map[string]any{
+		"surface_id": t.surfaceID, "workspace_id": t.workspaceID, "render_grid": grid, "seq": 0, "columns": cols, "rows": rows,
+		"host_elapsed_ms": 1.8,
+	}
+	// The sizing fields only appear for a client that takes part in shared sizing.
+	if p.ClientID != "" {
+		result["size_state"] = map[string]any{"stable": true}
+		result["self_participant_id"] = "mobile:" + p.ClientID
+	}
+	reply(true, result, "", "")
 }
 
 func (d *Demo) input(req Request, reply ReplyFunc) {

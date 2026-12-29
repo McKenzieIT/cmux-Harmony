@@ -69,6 +69,26 @@ export default function gridModelTest() {
       expect(m.textForRow(0)).assertEqual('world');
     });
 
+    it('unchangedIsDecidedFromTheContentNotTheRevision', 0, () => {
+      // On a real cmux every capture bumps render_revision, idle terminal or not.
+      const m = new GridModel();
+      const base = fullGrid('e1', 1, [span(0, 0, 'idle')]);
+      m.apply(base);
+      expect(m.apply(fullGrid('e1', 2, [span(0, 0, 'idle')]))).assertEqual(ApplyResult.Unchanged);
+      const moved = fullGrid('e1', 3, [span(0, 0, 'idle')]);
+      moved.cursor = { row: 1, column: 0, visible: true };
+      expect(m.apply(moved)).assertEqual(ApplyResult.Changed);
+      expect(m.apply(moved)).assertEqual(ApplyResult.Unchanged);
+      const themed = fullGrid('e1', 4, [span(0, 0, 'idle')]);
+      themed.cursor = moved.cursor;
+      themed.background = '#000000';
+      expect(m.apply(themed)).assertEqual(ApplyResult.Changed);
+      const restarted = fullGrid('e2', 5, [span(0, 0, 'idle')]);
+      restarted.cursor = moved.cursor;
+      restarted.background = '#000000';
+      expect(m.apply(restarted)).assertEqual(ApplyResult.Changed);
+    });
+
     it('deltaReplacesOnlyTheListedRows', 0, () => {
       const m = new GridModel();
       m.apply(fullGrid('e1', 1, [span(0, 0, 'aaa'), span(1, 0, 'bbb'), span(2, 0, 'ccc')]));

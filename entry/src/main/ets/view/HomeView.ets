@@ -58,6 +58,13 @@ export struct HomeView {
     this.refreshing = false;
   }
 
+  private toggleReadOnly(): void {
+    const readOnly = !this.store.readOnly;
+    this.store.setReadOnly(readOnly).then(() => {
+      this.store.showToast(readOnly ? RES.string('ro_on') : RES.string('ro_off'));
+    });
+  }
+
   private confirmUnpair(): void {
     this.getUIContext().showAlertDialog({
       title: RES.string('home_unpair_title'),
@@ -154,6 +161,19 @@ export struct HomeView {
             .fontColor($r('app.color.text_secondary'))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          if (this.store.pairing !== null) {
+            // Tapping switches between watching and acting; the connection layer enforces it.
+            Text(this.store.readOnly ? $r('app.string.ro_badge') : $r('app.string.rw_badge'))
+              .fontSize(11)
+              .fontColor(this.store.readOnly ? $r('app.color.on_accent') : $r('app.color.text_secondary'))
+              .backgroundColor(this.store.readOnly ? $r('app.color.accent') : $r('app.color.background'))
+              .borderRadius(10)
+              .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+              .onClick(() => {
+                this.toggleReadOnly();
+              })
+          }
         }
         .alignItems(VerticalAlign.Center)
       }
@@ -388,7 +408,7 @@ export struct HomeView {
         .onRefreshing(() => {
           this.refresh();
         })
-        if (this.store.ready) {
+        if (this.store.ready && !this.store.readOnly) {
           Button($r('app.string.ws_new'), { type: ButtonType.Capsule })
             .height(42)
             .fontSize(15)

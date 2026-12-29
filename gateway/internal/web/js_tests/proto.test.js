@@ -74,6 +74,18 @@ test('GridModel applies full frames and detects unchanged ones', () => {
   assert.equal(m.textForRow(2), '');
 });
 
+test('GridModel decides "unchanged" from the content, not render_revision', () => {
+  // On a real cmux every capture bumps render_revision, idle terminal or not.
+  const m = new P.GridModel();
+  const base = grid(true, 'e1', 1, [span(0, 0, 'idle')]);
+  m.apply(base);
+  assert.equal(m.apply({ ...base, renderRevision: 2 }), P.ApplyResult.UNCHANGED);
+  assert.equal(m.apply({ ...base, renderRevision: 3, cursor: { row: 1, column: 0, visible: true } }), P.ApplyResult.CHANGED);
+  assert.equal(m.apply({ ...base, renderRevision: 4, cursor: { row: 1, column: 0, visible: true } }), P.ApplyResult.UNCHANGED);
+  assert.equal(m.apply({ ...base, renderRevision: 5, background: '#000' }), P.ApplyResult.CHANGED);
+  assert.equal(m.apply({ ...base, renderRevision: 6, background: '#000', renderEpoch: 'e2' }), P.ApplyResult.CHANGED);
+});
+
 test('GridModel applies deltas to the listed rows only', () => {
   const m = new P.GridModel();
   m.apply(grid(true, 'e1', 1, [span(0, 0, 'aaa'), span(1, 0, 'bbb'), span(2, 0, 'ccc')]));
@@ -139,19 +151,50 @@ test('decodeReplay reads a replay result', () => {
   assert.equal(P.decodeReplay(null), null);
 });
 
-test('decodeWorkspaceList drops entries without an id', () => {
+test('decodeWorkspaceList reads the shape the local socket really sends', () => {
+  // Verified against a real cmux on 2026-12-29: a terminal's id is "id", the
+  // answer has no host_status, and groups travel beside the workspaces.
   const r = P.decodeWorkspaceList(JSON.parse(`{
     "workspaces":[
-      {"id":"w1","title":"api","is_selected":true,"is_pinned":true,"unread_count":3,"last_activity_at":1700000000,
-       "terminals":[{"surface_id":"s1","title":"zsh"}]},
-      {"id":"w2","title":"docs","terminals":[]},
+      {"id":"w1","title":"api","window_id":null,"description":null,"is_selected":true,"is_pinned":true,"has_unread":true,
+       "unread_count":3,"last_activity_at":1700000000.5,"preview":null,"preview_at":null,"group_id":"g1",
+       "custom_color":null,"current_directory":"/tmp","simulators":[],
+       "surfaces":[{"surface_id":"s1","kind":"terminal","title":"zsh","is_focused":false,"file_path":null},
+                   {"surface_id":"b1","kind":"browser","title":"docs","is_focused":false,"file_path":null}],
+       "terminals":[{"id":"s0","title":"first","current_directory":"/tmp","is_ready":true,"is_focused":false,
+                     "agent_source":null,"agent_state":null},
+                    {"id":"s1","title":"zsh","current_directory":"/tmp","is_ready":true,"is_focused":true,
+                     "agent_source":"claude","agent_state":"running"}]},
+      {"id":"w2","title":"docs","group_id":null,"preview":null,"terminals":[]},
       {"title":"no id"}],
-    "host_status":{"mac_display_name":"Studio","capabilities":["terminal.render_grid.v1"]}}`));
+    "groups":[{"id":"g1","name":"cmux-Harmony","is_collapsed":false,"member_workspace_ids":["w1"]}]}`));
   assert.equal(r.workspaces.length, 2);
   assert.equal(r.workspaces[0].isSelected, true);
   assert.equal(r.workspaces[0].unreadCount, 3);
-  assert.equal(r.workspaces[0].terminals[0].surfaceId, 's1');
+  assert.equal(r.workspaces[0].groupId, 'g1');
+  assert.equal(r.workspaces[0].preview, '');
+  assert.deepEqual(r.workspaces[0].terminals.map((t) => t.surfaceId), ['s0', 's1']);
+  assert.equal(r.workspaces[0].terminals[1].isFocused, true);
+  assert.equal(r.workspaces[1].groupId, '');
   assert.equal(r.workspaces[1].terminals.length, 0);
+  assert.equal(r.groups.length, 1);
+  assert.equal(r.groups[0].name, 'cmux-Harmony');
+  assert.equal(r.hostStatus, null);
+});
+
+test('primaryTerminal prefers the focused terminal', () => {
+  const r = P.decodeWorkspaceList(JSON.parse(`{"workspaces":[
+    {"id":"w1","terminals":[{"id":"a"},{"id":"b","is_focused":true},{"id":"c"}]},
+    {"id":"w2","terminals":[{"id":"a"},{"id":"c"}]},
+    {"id":"w3","terminals":[]}],"groups":[]}`));
+  assert.equal(P.primaryTerminal(r.workspaces[0]).surfaceId, 'b');
+  assert.equal(P.primaryTerminal(r.workspaces[1]).surfaceId, 'a');
+  assert.equal(P.primaryTerminal(r.workspaces[2]), null);
+  assert.equal(P.primaryTerminal(null), null);
+});
+
+test('decodeWorkspaceList still reads a host_status when one is sent', () => {
+  const r = P.decodeWorkspaceList(JSON.parse(`{"workspaces":[],"host_status":{"mac_display_name":"Studio","capabilities":["terminal.render_grid.v1"]}}`));
   assert.equal(r.hostStatus.macDisplayName, 'Studio');
 });
 
@@ -200,12 +243,32 @@ test('decodeEvent returns null for non-events', () => {
 
 test('parseHash reads the web pairing payload', () => {
   const token = 'abcdefghijklmnopqrstuvwxyz012345';
-  assert.deepEqual(P.parseHash('#v=1&t=' + token + '&n=My+Mac'), { version: '1', token: token, name: 'My Mac' });
-  assert.deepEqual(P.parseHash('v=1&t=' + token), { version: '1', token: token, name: '' });
+  assert.deepEqual(P.parseHash('#v=1&t=' + token + '&n=My+Mac'), { version: '1', token: token, name: 'My Mac', readOnly: false });
+  assert.deepEqual(P.parseHash('v=1&t=' + token), { version: '1', token: token, name: '', readOnly: false });
+  assert.equal(P.parseHash('#v=1&t=' + token + '&ro=1').readOnly, true);
+  assert.equal(P.parseHash('#v=1&t=' + token + '&ro=0').readOnly, false);
   assert.equal(P.parseHash(''), null);
   assert.equal(P.parseHash('#v=1'), null);
   assert.equal(P.parseHash('#t=short'), null);
   assert.equal(P.parseHash(null), null);
+});
+
+test('a read-only pairing may only send what changes nothing', () => {
+  assert.equal(P.isReadOnlyMethod('mobile.host.status', null), true);
+  assert.equal(P.isReadOnlyMethod('mobile.workspace.list', {}), true);
+  assert.equal(P.isReadOnlyMethod('feed.list', { pending_only: true }), true);
+  assert.equal(P.isReadOnlyMethod('gateway.status', null), true);
+  assert.equal(P.isReadOnlyMethod('gateway.ping', null), true);
+  // The live screen is fine; a viewport report re-lays the terminal out on the Mac.
+  assert.equal(P.isReadOnlyMethod('mobile.terminal.replay', { surface_id: 's1', anchor: 'screen', max_scrollback_rows: 0 }), true);
+  assert.equal(P.isReadOnlyMethod('mobile.terminal.replay', null), true);
+  assert.equal(P.isReadOnlyMethod('mobile.terminal.replay', { surface_id: 's1', client_id: 'phone-1', viewport_columns: 60, viewport_rows: 30 }), false);
+  for (const m of ['workspace.select', 'workspace.action', 'workspace.create', 'workspace.close', 'workspace.rename',
+    'mobile.terminal.input', 'mobile.terminal.paste', 'mobile.terminal.scroll',
+    'feed.permission.reply', 'feed.question.reply', 'feed.exit_plan.reply', 'some.future.method']) {
+    assert.equal(P.isReadOnlyMethod(m, {}), false, m);
+  }
+  assert.equal(P.isReadOnlyMethod(undefined, null), false);
 });
 
 test('describeError formats gateway and cmux errors', () => {

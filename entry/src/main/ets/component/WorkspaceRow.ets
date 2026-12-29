@@ -11,6 +11,7 @@ const EMPTY_WORKSPACE: Workspace = {
   lastActivityAt: 0,
   preview: '',
   currentDirectory: '',
+  groupId: '',
   terminals: []
 };
 
