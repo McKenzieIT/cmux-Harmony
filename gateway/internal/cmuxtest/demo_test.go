@@ -356,8 +356,8 @@ func TestDemoWorkspaceActions(t *testing.T) {
 	if row := demoWorkspaceRow(t, list, id); row["is_pinned"] != false {
 		t.Fatalf("unpin should clear is_pinned, got %v", row["is_pinned"])
 	}
-	if ok, _, code = workspaceCall(t, action, map[string]any{"workspace_id": id, "action": "set_color"}); ok || code != "unknown_action" {
-		t.Fatalf("an unknown action should fail with unknown_action, got ok=%v code=%s", ok, code)
+	if ok, _, code = workspaceCall(t, action, map[string]any{"workspace_id": id, "action": "set_color"}); ok || code != "invalid_params" {
+		t.Fatalf("an unknown action should fail with invalid_params, as a real cmux answers, got ok=%v code=%s", ok, code)
 	}
 
 	if ok, _, code = workspaceCall(t, closeWs, map[string]any{"workspace_id": id}); !ok {

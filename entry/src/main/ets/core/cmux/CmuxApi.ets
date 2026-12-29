@@ -47,7 +47,8 @@ interface QuestionReplyParams {
 interface ExitPlanReplyParams {
   request_id: string;
   mode: string;
-  feedback: string;
+  /** Only sent with text: a non-nil feedback becomes a "block" decision on the Mac. */
+  feedback?: string;
 }
 
 interface WorkspaceIdParams {
@@ -149,9 +150,12 @@ export class CmuxApi {
     return this.conn.request('feed.question.reply', params);
   }
 
-  /** mode: ultraplan | bypassPermissions | autoAccept | manual | deny */
+  /** mode: ultraplan | bypassPermissions | autoAccept | manual | deny; feedback only when there is text. */
   exitPlanReply(requestId: string, mode: string, feedback: string): Promise<RpcResult> {
-    const params: ExitPlanReplyParams = { request_id: requestId, mode: mode, feedback: feedback };
+    const params: ExitPlanReplyParams = { request_id: requestId, mode: mode };
+    if (feedback !== '') {
+      params.feedback = feedback;
+    }
     return this.conn.request('feed.exit_plan.reply', params);
   }
 

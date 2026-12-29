@@ -85,8 +85,8 @@
 要点：`row_spans` 是放在 `(row, column)` 上的连续文本段，文本是普通 UTF-8（不需要 base64 解码，也不需要 VT 解析）；`full: true` 整屏替换，增量帧只替换列出的行、`cleared_rows` 清空；`render_epoch` 变化表示 cmux 重启过，应丢弃旧状态。**本地接口只返回全量帧**（增量推送只存在于官方通道）。**`render_revision` 是抓取计数器，不是内容版本**（实测：同一个静止终端连续两次抓取返回 1、2；每个 surface 从 1 开始），所以"画面没变"要靠比较内容（两端 `GridModel` 用帧内容的签名判断）。
 
 ### `mobile.terminal.input` / `mobile.terminal.paste`
-- `input`：`{"surface_id","text"}`，`text` 原样写入 PTY（如 `"\u001b"`、`"\u0003"`）。
-- `paste`：`{"surface_id","text","submit_key":"return|enter|ctrl+enter|none"}`，以 bracketed paste 粘贴；cmux 会根据终端里运行的 agent 自行选择提交键。返回 `{"submitted":bool,…}`。
+- `input`：`{"surface_id","text"}`，`text` 原样写入 PTY（如 `"\u001b"`、`"\u0003"`）；空 `text` → `invalid_params`。返回 `{workspace_id, surface_id, queued, terminal_seq?}`。
+- `paste`：`{"surface_id","text","submit_key"}`，以 bracketed paste 粘贴。`submit_key` ∈ `""` / `return`（默认）/ `enter` / `ctrl+enter` / `none`，其它 → `invalid_params`；cmux 会根据终端里运行的 agent 自行选择提交键。返回 `{workspace_id, surface_id, delivery:"delivered"|"queued", submitted, submit_error?, terminal_seq?}`——**提交键失败不是 RPC 错误**，而是 `ok:true` + `submitted:false` + `submit_error`（`input_queue_full` / `surface_unavailable` / `process_exited` / `unknown_key` / `cancelled` / `surface_changed`）。客户端目前只看 `ok`。
 
 输入类方法（`input`/`paste`/`scroll`/`mouse`）在同一连接上按顺序执行。
 
@@ -96,25 +96,29 @@
 ### `workspace.create` / `workspace.rename` / `workspace.action` / `workspace.close`
 管理 Mac 上的工作区。客户端按 `mobile.host.status` 的能力显示入口，判定与官方 iOS 版一致：置顶需要 `workspace.actions.v1`，重命名还需要 `workspace.metadata.v1`，关闭需要 `workspace.close.v1`。
 
-| 方法 | 参数 | 说明 |
+| 方法 | 参数 | 说明与返回（v0.65.2.2 源码核对） |
 | --- | --- | --- |
-| `workspace.create` | `{"title":"…","working_directory":"~","focus":false}` | `working_directory` 支持 `~` 前缀（旧参数 `cwd` 同义）；`focus:true` 会在 Mac 上选中它。返回 `{"workspace_id"}` |
-| `workspace.rename` | `{"workspace_id","title"}` | |
-| `workspace.action` | `{"workspace_id","action":"pin"}` | `pin`、`unpin`、`mark_read`、`set_description`、`set_color`、`move_up`… |
-| `workspace.close` | `{"workspace_id"}` | 关闭工作区及其终端 |
+| `workspace.create` | `{"title":"…","working_directory":"~","focus":false}` | `working_directory` 支持 `~` 前缀（旧参数 `cwd` 同义）；`focus:true` 会在 Mac 上选中它。返回 `{window_id, window_ref, workspace_id, workspace_ref, group_id, group_ref, surface_id, surface_ref}`（**没有 `title`**）；缺 `title` → `invalid_params` |
+| `workspace.rename` | `{"workspace_id","title"}` | 返回 `{workspace_id, workspace_ref, window_id, window_ref, title}` |
+| `workspace.action` | `{"workspace_id","action":"pin"}` | 合法动作：`pin`、`unpin`、`rename`、`clear_name`、`set_description`、`clear_description`、`move_up`、`move_down`、`move_top`、`close_others`、`close_above`、`close_below`、`mark_read`、`mark_unread`、`set_color`、`clear_color`、`mobile_connect`；未知动作 → `invalid_params` + `data.supported_actions`。返回 `{action, workspace_id, workspace_ref, window_id, window_ref, …}` |
+| `workspace.close` | `{"workspace_id","force"?}` | 关闭工作区及其终端。返回 `{window_id, window_ref, workspace_id, workspace_ref}`（**没有 `closed`**） |
 
-来源：cmux v0.65.2.2 的 `scripts/stress-cli-socket-api.py` 与 `Sources/TerminalController+WorkspaceCreate.swift` 逐项核对。
+`workspace_id` 也可以传 `kind:N` 形式的 ref；`*_ref` 就是这种字符串（如 `workspace:3`、`window:1`）。`workspace.select` 的返回与 `close` 同形。找不到工作区 → `not_found`。
+
+来源：cmux v0.65.2.2 的 `Sources/TerminalController+WorkspaceCreate.swift`、`ControlCommandCoordinator+Workspace*.swift`、`TerminalController.swift` 的 v2 feed/input 处理函数，以及 `scripts/stress-cli-socket-api.py`（2026-12-29 第二次逐项核对，结果在仓库的 `research/write-method-shapes` 分支）。
 
 ### `feed.list`
-`{"pending_only":true}` → `{"items":[…]}`。`kind` 只有三种需要处理（驼峰拼写）：
+`{"pending_only":true}` → `{"revision":Int,"items":[…]}`（新→旧，最多 200 条，再按帧字节预算截断）。`kind` 只有三种需要处理（驼峰拼写；2026-12-29 已对照 `TerminalController+MobileFeed.swift` 与 `FeedCoordinator.swift` 逐字段核对）：
 
 | kind | 字段 | 回复方法 |
 | --- | --- | --- |
-| `permissionRequest` | `request_id`、`tool_name`、`tool_input`（可能是字符串或对象） | `feed.permission.reply {"request_id","mode"}`，`mode` ∈ `once` / `always` / `all` / `bypass` / `deny` |
-| `question` | `request_id`、`questions:[{id, multi_select, header, prompt, options:[{id,label,description}]}]`（另有拍平的 `question_prompt`、`question_multi_select`、`question_options`） | `feed.question.reply {"request_id","selections":[选项 id]}` |
-| `exitPlan` | `request_id`、`plan`、`plan_summary`、`default_mode` | `feed.exit_plan.reply {"request_id","mode","feedback"}`，`mode` ∈ `ultraplan` / `bypassPermissions` / `autoAccept` / `manual` / `deny` |
+| `permissionRequest` | `request_id`、`tool_name`、`tool_input`（**恒为工具输入的 JSON 文本**，超过 8000 字符截断并置 `tool_input_truncated:true`） | `feed.permission.reply {"request_id","mode"}`，`mode` ∈ `once` / `always` / `all` / `bypass` / `deny` |
+| `question` | `request_id`、`questions:[{id, multi_select, header, prompt, options:[{id,label,description}]}]`（另有拍平的 `question_prompt`、`question_multi_select`、`question_options`，只是第一题的副本） | `feed.question.reply {"request_id","selections":[选项 id]}` |
+| `exitPlan` | `request_id`、`plan`（完整计划正文，≤8000 字节）、`plan_summary`（计划第一个非空行）、`default_mode`（五个值都合法，不要假设只有 `manual`） | `feed.exit_plan.reply {"request_id","mode","feedback"?}`，`mode` ∈ `ultraplan` / `bypassPermissions` / `autoAccept` / `manual` / `deny`；**`feedback` 只在有文字时带**——非 nil 的反馈在 Mac 上会变成"阻止并说明原因"的决策 |
 
-其它 `kind`（`toolUse`、`toolResult`、`assistantMessage`、`sessionStart`…）是遥测。回复成功返回 `{"delivered":true}`。**新的待处理项不会通过事件流通知**（`feed.changed` 只在官方通道），所以 App 轮询 `feed.list`。
+每条恒有 `id`（UUID，`event_id` 是同值别名）、`workstream_id`、`source`（`claude` / `codex` / …）、`created_at` / `updated_at`（ISO 8601，UTC）、`status`（`pending` / `resolved` / `expired` / `telemetry`）；`workspace_id` 与 `surface_id` 成对出现（能定位到终端时才有）。解码器暂未读取的字段：`plan`、`revision`、`context{last_user_message, assistant_preamble, plan_summary, tool_summary, permission_mode}`、`full_text_preview`、`tool_input_capabilities`、`pattern`。
+
+其它 `kind`（`toolUse`、`toolResult`、`userPrompt`、`assistantMessage`、`sessionStart`、`sessionEnd`、`stop`、`todos`）是遥测。**回复成功本地接口返回 `{"delivered":true}`**（`{"status":…, "item_id", "decision"}` 是手机数据面的形状）；参数缺失或非法 → `invalid_params`；**不查注册表**，过期或未知的 `request_id` 也返回 ok。**新的待处理项不会通过事件流通知**（`feed.changed` 只在官方通道），所以 App 轮询 `feed.list`。
 
 ### `events.stream`
 `{"method":"events.stream","params":{"after_seq":0,"names":[],"categories":[],"include_heartbeats":true}}`。同一条连接随后变成事件流：先一条 `ack`，再重放保留的事件，然后是实时事件，每 15 s 一个心跳。
@@ -138,7 +142,7 @@
 ## 5. 版本与错误码
 
 - `mobile.*` 方法从 cmux v0.64 起出现在本地接口上；以上内容在 `v0.65.2.2` 逐项核对过，并与 2026-12-29 的真实 Mac 一致（工作区形状、分组、回滚上限 4000 行都与该 tag 的源码吻合；本地接口不报告版本号，无法直接读到 Mac 上的版本）。
-- 未知方法返回 `method_not_found`（实测），客户端对 `feed.list` 的这一错误码做了兼容。
+- 未知方法返回 `method_not_found`（实测），客户端对 `feed.list` 的这一错误码做了兼容。信封是 `{"id","ok", result | error{code,message,data?}}`（`data` 为 nil 时整个省略）。写路径上常见的错误码：`invalid_params`、`not_found`、`unavailable`、`busy`、`input_queue_full`、`surface_unavailable`、`process_exited`、`protected`、`confirmation_required`、`already_completed`、`internal_error`；密码模式的握手失败是 `auth_unconfigured` / `auth_failed`（`unauthorized` / `account_mismatch` 只出现在手机数据面的授权失败）。
 - **cmux 2.0（cmux-next）不兼容**：Swift CLI 被删除，旧命令和 `mobile.*` 都不是 2.0 的接口，2.0 的应用控制接口改用 resource API（`cmux.protocol/2`）。跟进 2.0 需要单独写一个适配层。
 
 ## 6. 对着真实 cmux 核对

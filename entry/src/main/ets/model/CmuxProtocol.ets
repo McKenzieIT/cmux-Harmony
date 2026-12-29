@@ -360,7 +360,7 @@ function decodeQuestions(value: Object | null | undefined): FeedQuestion[] {
   return out;
 }
 
-/** cmux size-limits tool_input and may send it as an object or a string. */
+/** feed.list always sends tool_input as JSON text (over 8000 chars it is cut and marked); the object form is only tolerated. */
 function toolInputText(value: Object | null | undefined): string {
   if (value === null || value === undefined) {
     return '';

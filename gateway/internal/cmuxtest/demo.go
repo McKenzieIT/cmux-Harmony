@@ -112,6 +112,8 @@ type demoWorkspace struct {
 	group string
 	/** Index into terminals of the one the Mac has focused. */
 	focused int
+	// ref is the workspace's number in `kind:N` refs, as the real answers carry.
+	ref int
 }
 
 type demoFeedItem map[string]any
@@ -133,6 +135,7 @@ type Demo struct {
 	feed       []demoFeedItem
 	selected   string
 	created    int
+	nextRef    int
 }
 
 const demoColumns = 100
@@ -166,18 +169,34 @@ func NewDemo() *Demo {
 		{id: "ws-wide", title: "网关重构", directory: "~/work/cmux-Harmony/gateway", preview: "✅ 49 passed, 0 failed · 用时 1.2 秒", lastActive: now.Add(-40 * time.Second), terminals: []*demoTerminal{wideTerm}, group: "grp-work"},
 		{id: "ws-wait", title: "等待恢复", directory: "~/work/waiting", lastActive: now.Add(-time.Hour), terminals: []*demoTerminal{waitTerm}},
 	}
+	for i, ws := range d.workspaces {
+		ws.ref = i + 1
+	}
+	d.nextRef = len(d.workspaces)
 	d.feed = []demoFeedItem{
+		// Shapes checked against cmux v0.65.2.2 (research/feed-item-shapes): UUID
+		// ids with event_id aliasing them, workstream_id and source always present,
+		// tool_input as the tool's input as JSON text, ISO-8601 timestamps in UTC.
 		{
-			"id": "feed-1", "kind": "permissionRequest", "status": "pending", "title": "Bash 命令需要批准",
-			"request_id": "req-1", "tool_name": "Bash", "tool_input": "rm -rf ./build && npm run build",
+			"id": "6F1C2A1E-3B4D-4C5E-9F60-7A8B9C0D1E2F", "event_id": "6F1C2A1E-3B4D-4C5E-9F60-7A8B9C0D1E2F",
+			"workstream_id": "ws-stream-api", "source": "claude", "kind": "permissionRequest", "status": "pending",
+			"title": "Bash 命令需要批准", "request_id": "req-1", "tool_name": "Bash",
+			"tool_input":   "{\"command\": \"rm -rf ./build && npm run build\", \"description\": \"Rebuild the package\"}",
 			"workspace_id": "ws-api", "surface_id": "surf-api", "workspace_title": "api-server", "surface_title": "zsh",
-			"created_at": now.Add(-2 * time.Minute).Format(time.RFC3339),
+			"created_at": now.Add(-2 * time.Minute).UTC().Format("2006-01-02T15:04:05Z"),
+			"updated_at": now.Add(-2 * time.Minute).UTC().Format("2006-01-02T15:04:05Z"),
 		},
 		{
-			"id": "feed-2", "kind": "question", "status": "pending", "title": "要启用哪些 lint 工具？",
-			"request_id": "req-2", "workspace_id": "ws-docs", "surface_id": "surf-docs",
+			"id": "A2B3C4D5-E6F7-4890-A1B2-C3D4E5F60718", "event_id": "A2B3C4D5-E6F7-4890-A1B2-C3D4E5F60718",
+			"workstream_id": "ws-stream-docs", "source": "claude", "kind": "question", "status": "pending",
+			"title": "要启用哪些 lint 工具？", "request_id": "req-2", "workspace_id": "ws-docs", "surface_id": "surf-docs",
 			"workspace_title": "docs-site", "surface_title": "zsh",
 			"question_prompt": "选择所有适用的选项。", "question_multi_select": true,
+			"question_options": []any{
+				map[string]any{"id": "eslint", "label": "ESLint", "description": "TypeScript 静态检查"},
+				map[string]any{"id": "prettier", "label": "Prettier", "description": "代码格式化"},
+				map[string]any{"id": "stylelint", "label": "Stylelint", "description": "CSS 检查"},
+			},
 			"questions": []any{map[string]any{
 				"id": "q1", "multi_select": true, "header": "Lint", "prompt": "选择所有适用的选项。",
 				"options": []any{
@@ -186,13 +205,18 @@ func NewDemo() *Demo {
 					map[string]any{"id": "stylelint", "label": "Stylelint", "description": "CSS 检查"},
 				},
 			}},
-			"created_at": now.Add(-40 * time.Second).Format(time.RFC3339),
+			"created_at": now.Add(-40 * time.Second).UTC().Format("2006-01-02T15:04:05Z"),
+			"updated_at": now.Add(-40 * time.Second).UTC().Format("2006-01-02T15:04:05Z"),
 		},
 		{
-			"id": "feed-3", "kind": "exitPlan", "status": "pending", "title": "计划已完成，准备开始",
-			"request_id": "req-3", "workspace_id": "ws-db", "surface_id": "surf-db", "workspace_title": "数据迁移", "surface_title": "psql",
-			"plan_summary": "1. 导出旧表  2. 转换编码  3. 导入新表并校验行数", "default_mode": "autoAccept",
-			"created_at": now.Add(-10 * time.Second).Format(time.RFC3339),
+			"id": "B3C4D5E6-F7A8-4901-B2C3-D4E5F6071829", "event_id": "B3C4D5E6-F7A8-4901-B2C3-D4E5F6071829",
+			"workstream_id": "ws-stream-db", "source": "codex", "kind": "exitPlan", "status": "pending",
+			"title": "计划已完成，准备开始", "request_id": "req-3", "workspace_id": "ws-db", "surface_id": "surf-db",
+			"workspace_title": "数据迁移", "surface_title": "psql",
+			"plan_summary": "1. 导出旧表  2. 转换编码  3. 导入新表并校验行数", "default_mode": "manual",
+			"plan":       "1. 导出旧表\n   - pg_dump legacy.users > users.sql\n2. 转换编码\n   - iconv -f GBK -t UTF-8\n3. 导入新表并校验行数\n   - 对照 count(*)",
+			"created_at": now.Add(-10 * time.Second).UTC().Format("2006-01-02T15:04:05Z"),
+			"updated_at": now.Add(-10 * time.Second).UTC().Format("2006-01-02T15:04:05Z"),
 		},
 	}
 	// The local socket's mobile.host.status, in the shape a real cmux sends:
@@ -207,7 +231,7 @@ func NewDemo() *Demo {
 	d.On("workspace.close", d.closeWorkspace)
 	d.On("workspace.rename", d.renameWorkspace)
 	d.On("workspace.action", d.workspaceAction)
-	d.On("feed.list", func(_ Request, reply ReplyFunc) { reply(true, d.feedList(), "", "") })
+	d.On("feed.list", func(req Request, reply ReplyFunc) { reply(true, d.feedList(req), "", "") })
 	d.On("feed.permission.reply", func(req Request, reply ReplyFunc) { d.resolve(req, reply) })
 	d.On("feed.question.reply", func(req Request, reply ReplyFunc) { d.resolve(req, reply) })
 	d.On("feed.exit_plan.reply", func(req Request, reply ReplyFunc) { d.resolve(req, reply) })
@@ -418,21 +442,37 @@ func (d *Demo) workspaceList() map[string]any {
 	return map[string]any{"workspaces": list, "groups": demoGroups}
 }
 
-func (d *Demo) feedList() map[string]any {
+// feedList answers feed.list. The real envelope is {revision, items} with the
+// newest item first and pending_only honoured (TerminalController+MobileFeed.swift).
+func (d *Demo) feedList(req Request) map[string]any {
+	var p struct {
+		PendingOnly *bool `json:"pending_only"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	items := make([]any, 0, len(d.feed))
-	for _, it := range d.feed {
-		items = append(items, it)
+	for i := len(d.feed) - 1; i >= 0; i-- {
+		if p.PendingOnly != nil && !*p.PendingOnly || d.feed[i]["status"] == "pending" {
+			items = append(items, d.feed[i])
+		}
 	}
-	return map[string]any{"items": items}
+	return map[string]any{"revision": len(d.feed), "items": items}
 }
 
 func (d *Demo) resolve(req Request, reply ReplyFunc) {
+	// Like the real handlers (TerminalController.swift, v2 feed replies): the
+	// parameters are validated, the registry is not consulted.
 	var p struct {
-		RequestID string `json:"request_id"`
+		RequestID  string   `json:"request_id"`
+		Mode       string   `json:"mode"`
+		Selections []string `json:"selections"`
 	}
 	_ = json.Unmarshal(req.Params, &p)
+	if p.RequestID == "" {
+		reply(false, nil, "invalid_params", "reply requires request_id")
+		return
+	}
 	d.mu.Lock()
 	kept := d.feed[:0]
 	found := false
@@ -446,11 +486,22 @@ func (d *Demo) resolve(req Request, reply ReplyFunc) {
 	d.feed = kept
 	d.mu.Unlock()
 	if !found {
-		reply(false, nil, "not_found", "no such pending request")
+		// The real handlers do not consult the registry: an unknown or stale
+		// request_id is still "delivered" (TerminalController.swift, v2 feed replies).
+		reply(true, map[string]bool{"delivered": true}, "", "")
 		return
 	}
 	reply(true, map[string]bool{"delivered": true}, "", "")
 	d.EmitEvent("feed.item.resolved", map[string]string{"request_id": p.RequestID})
+}
+
+// workspaceRef is what the real workspace verbs answer with (TerminalController+
+// ControlCommandCoordinator+Workspace*.swift): ids and `kind:N` refs, no booleans.
+func workspaceRef(ws *demoWorkspace) map[string]any {
+	return map[string]any{
+		"window_id": "win-1", "window_ref": "window:1",
+		"workspace_id": ws.id, "workspace_ref": fmt.Sprintf("workspace:%d", ws.ref),
+	}
 }
 
 func (d *Demo) selectWorkspace(req Request, reply ReplyFunc) {
@@ -460,14 +511,20 @@ func (d *Demo) selectWorkspace(req Request, reply ReplyFunc) {
 	_ = json.Unmarshal(req.Params, &p)
 	d.mu.Lock()
 	d.selected = p.WorkspaceID
+	var target *demoWorkspace
 	for _, ws := range d.workspaces {
 		if ws.id == p.WorkspaceID {
 			ws.lastActive = time.Now()
 			ws.unread = 0
+			target = ws
 		}
 	}
 	d.mu.Unlock()
-	reply(true, map[string]bool{"selected": true}, "", "")
+	if target == nil {
+		reply(false, nil, "not_found", "no such workspace")
+		return
+	}
+	reply(true, workspaceRef(target), "", "")
 }
 
 // createWorkspace handles workspace.create: params title, working_directory
@@ -481,12 +538,17 @@ func (d *Demo) createWorkspace(req Request, reply ReplyFunc) {
 		Focus            bool   `json:"focus"`
 	}
 	_ = json.Unmarshal(req.Params, &p)
+	if p.Title == "" {
+		reply(false, nil, "invalid_params", "workspace.create requires title")
+		return
+	}
 	directory := p.WorkingDirectory
 	if directory == "" {
 		directory = p.Cwd
 	}
 	d.mu.Lock()
 	d.created++
+	d.nextRef++
 	id := fmt.Sprintf("ws-created-%d", d.created)
 	term := &demoTerminal{
 		surfaceID: fmt.Sprintf("surf-created-%d", d.created), workspaceID: id,
@@ -494,7 +556,7 @@ func (d *Demo) createWorkspace(req Request, reply ReplyFunc) {
 	}
 	d.terminals[term.surfaceID] = term
 	ws := &demoWorkspace{
-		id: id, title: p.Title, directory: directory,
+		id: id, ref: d.nextRef, title: p.Title, directory: directory,
 		lastActive: time.Now(),
 		terminals:  []*demoTerminal{term},
 	}
@@ -503,7 +565,13 @@ func (d *Demo) createWorkspace(req Request, reply ReplyFunc) {
 		d.selected = id
 	}
 	d.mu.Unlock()
-	reply(true, map[string]any{"workspace_id": id, "title": p.Title}, "", "")
+	// Eight fields and no title, like the real answer.
+	result := workspaceRef(ws)
+	result["group_id"] = nil
+	result["group_ref"] = nil
+	result["surface_id"] = term.surfaceID
+	result["surface_ref"] = fmt.Sprintf("surface:%d", d.nextRef)
+	reply(true, result, "", "")
 	d.EmitEvent("workspace.created", map[string]string{"workspace_id": id})
 }
 
@@ -516,10 +584,10 @@ func (d *Demo) closeWorkspace(req Request, reply ReplyFunc) {
 	_ = json.Unmarshal(req.Params, &p)
 	d.mu.Lock()
 	kept := d.workspaces[:0]
-	found := false
+	var closed *demoWorkspace
 	for _, ws := range d.workspaces {
 		if ws.id == p.WorkspaceID {
-			found = true
+			closed = ws
 			for _, t := range ws.terminals {
 				delete(d.terminals, t.surfaceID)
 			}
@@ -535,11 +603,11 @@ func (d *Demo) closeWorkspace(req Request, reply ReplyFunc) {
 		}
 	}
 	d.mu.Unlock()
-	if !found {
+	if closed == nil {
 		reply(false, nil, "not_found", "no such workspace")
 		return
 	}
-	reply(true, map[string]bool{"closed": true}, "", "")
+	reply(true, workspaceRef(closed), "", "")
 	d.EmitEvent("workspace.closed", map[string]string{"workspace_id": p.WorkspaceID})
 }
 
@@ -550,6 +618,10 @@ func (d *Demo) renameWorkspace(req Request, reply ReplyFunc) {
 		Title       string `json:"title"`
 	}
 	_ = json.Unmarshal(req.Params, &p)
+	if p.Title == "" {
+		reply(false, nil, "invalid_params", "workspace.rename requires title")
+		return
+	}
 	d.mu.Lock()
 	var target *demoWorkspace
 	for _, ws := range d.workspaces {
@@ -564,9 +636,17 @@ func (d *Demo) renameWorkspace(req Request, reply ReplyFunc) {
 	}
 	target.title = p.Title
 	d.mu.Unlock()
-	reply(true, map[string]any{"workspace_id": p.WorkspaceID, "title": p.Title}, "", "")
+	result := workspaceRef(target)
+	result["title"] = p.Title
+	reply(true, result, "", "")
 	d.EmitEvent("workspace.renamed", map[string]string{"workspace_id": p.WorkspaceID, "title": p.Title})
 }
+
+// demoWorkspaceActions are the workspace.action verbs the demo understands; the
+// real ones are pin, unpin, rename, clear_name, set_description, clear_description,
+// move_up, move_down, move_top, close_others, close_above, close_below, mark_read,
+// mark_unread, set_color, clear_color and mobile_connect.
+var demoWorkspaceActions = []string{"pin", "unpin", "mark_read", "mark_unread"}
 
 // workspaceAction handles workspace.action with the actions the clients use.
 func (d *Demo) workspaceAction(req Request, reply ReplyFunc) {
@@ -575,6 +655,18 @@ func (d *Demo) workspaceAction(req Request, reply ReplyFunc) {
 		Action      string `json:"action"`
 	}
 	_ = json.Unmarshal(req.Params, &p)
+	known := ""
+	for _, a := range demoWorkspaceActions {
+		if a == p.Action {
+			known = a
+		}
+	}
+	if known == "" {
+		// The real answer is invalid_params with data.supported_actions; the
+		// fake's reply channel carries no data, so the list rides in the message.
+		reply(false, nil, "invalid_params", fmt.Sprintf("Unsupported action %q; supported: %s", p.Action, strings.Join(demoWorkspaceActions, ", ")))
+		return
+	}
 	d.mu.Lock()
 	var target *demoWorkspace
 	for _, ws := range d.workspaces {
@@ -587,21 +679,23 @@ func (d *Demo) workspaceAction(req Request, reply ReplyFunc) {
 		reply(false, nil, "not_found", "no such workspace")
 		return
 	}
-	switch p.Action {
+	switch known {
 	case "pin":
 		target.pinned = true
 	case "unpin":
 		target.pinned = false
 	case "mark_read":
 		target.unread = 0
-	default:
-		d.mu.Unlock()
-		reply(false, nil, "unknown_action", fmt.Sprintf("action %q is not supported", p.Action))
-		return
+	case "mark_unread":
+		if target.unread == 0 {
+			target.unread = 1
+		}
 	}
 	d.mu.Unlock()
-	reply(true, map[string]any{"workspace_id": p.WorkspaceID, "action": p.Action}, "", "")
-	d.EmitEvent("workspace.action", map[string]string{"workspace_id": p.WorkspaceID, "action": p.Action})
+	result := workspaceRef(target)
+	result["action"] = known
+	reply(true, result, "", "")
+	d.EmitEvent("workspace.action", map[string]string{"workspace_id": p.WorkspaceID, "action": known})
 }
 
 func (d *Demo) terminal(req Request) *demoTerminal {
@@ -764,6 +858,11 @@ func (d *Demo) input(req Request, reply ReplyFunc) {
 		Text      string `json:"text"`
 	}
 	_ = json.Unmarshal(req.Params, &p)
+	if p.Text == "" {
+		// The real handler rejects an empty write (TerminalController.swift, mobile.terminal.input).
+		reply(false, nil, "invalid_params", "Missing text")
+		return
+	}
 	t := d.terminal(req)
 	if t == nil {
 		reply(false, nil, "not_found", "no such surface")
@@ -828,7 +927,8 @@ func (d *Demo) input(req Request, reply ReplyFunc) {
 		t.insert(p.Text)
 	}
 	d.mu.Unlock()
-	reply(true, map[string]any{"input_ack": map[string]any{"status": 1}}, "", "")
+	// The real answer (TerminalController.swift, mobile.terminal.input).
+	reply(true, map[string]any{"workspace_id": t.workspaceID, "surface_id": t.surfaceID, "queued": true, "terminal_seq": t.captures}, "", "")
 }
 
 func (d *Demo) paste(req Request, reply ReplyFunc) {
@@ -838,6 +938,13 @@ func (d *Demo) paste(req Request, reply ReplyFunc) {
 		SubmitKey string `json:"submit_key"`
 	}
 	_ = json.Unmarshal(req.Params, &p)
+	switch p.SubmitKey {
+	case "", "return", "enter", "ctrl+enter", "none":
+	default:
+		// The real handler rejects anything else (TerminalController.swift, mobile.terminal.paste).
+		reply(false, nil, "invalid_params", "submit_key must be one of return, enter, ctrl+enter, none")
+		return
+	}
 	t := d.terminal(req)
 	if t == nil {
 		reply(false, nil, "not_found", "no such surface")
@@ -850,7 +957,11 @@ func (d *Demo) paste(req Request, reply ReplyFunc) {
 		t.clearLine()
 	}
 	d.mu.Unlock()
-	reply(true, map[string]bool{"submitted": p.SubmitKey != "none"}, "", "")
+	// A failed submit is not an RPC error but submitted:false with submit_error.
+	reply(true, map[string]any{
+		"workspace_id": t.workspaceID, "surface_id": t.surfaceID, "delivery": "delivered",
+		"submitted": p.SubmitKey != "none", "terminal_seq": t.captures,
+	}, "", "")
 }
 
 func demoStyleTable() []map[string]any {

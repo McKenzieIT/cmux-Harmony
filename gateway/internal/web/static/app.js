@@ -1307,11 +1307,10 @@
 
   /** mode: a permission mode (once/always/all/bypass/deny) or a plan mode for exitPlan. */
   async function reply(item, mode) {
-    const method = item.kind === P.FEED_KIND.EXIT_PLAN ? 'feed.exit_plan.reply' : 'feed.permission.reply';
-    const params = item.kind === P.FEED_KIND.EXIT_PLAN
-      ? { request_id: item.requestId, mode: mode, feedback: '' }
-      : { request_id: item.requestId, mode: mode };
-    const res = await conn.request(method, params);
+    // No feedback field yet; an empty string is not sent either, since a non-nil
+    // feedback becomes a "block" decision on the Mac (cmux v0.65.2.2).
+    const params = { request_id: item.requestId, mode: mode };
+    const res = await conn.request(item.kind === P.FEED_KIND.EXIT_PLAN ? 'feed.exit_plan.reply' : 'feed.permission.reply', params);
     if (res.ok) {
       dropFeedItem(item.id);
     } else {
