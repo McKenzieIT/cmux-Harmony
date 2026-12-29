@@ -197,14 +197,24 @@ func NewDemo() *Demo {
 				map[string]any{"id": "prettier", "label": "Prettier", "description": "代码格式化"},
 				map[string]any{"id": "stylelint", "label": "Stylelint", "description": "CSS 检查"},
 			},
-			"questions": []any{map[string]any{
-				"id": "q1", "multi_select": true, "header": "Lint", "prompt": "选择所有适用的选项。",
-				"options": []any{
-					map[string]any{"id": "eslint", "label": "ESLint", "description": "TypeScript 静态检查"},
-					map[string]any{"id": "prettier", "label": "Prettier", "description": "代码格式化"},
-					map[string]any{"id": "stylelint", "label": "Stylelint", "description": "CSS 检查"},
+			"questions": []any{
+				map[string]any{
+					"id": "q1", "multi_select": true, "header": "Lint", "prompt": "选择所有适用的选项。",
+					"options": []any{
+						map[string]any{"id": "eslint", "label": "ESLint", "description": "TypeScript 静态检查"},
+						map[string]any{"id": "prettier", "label": "Prettier", "description": "代码格式化"},
+						map[string]any{"id": "stylelint", "label": "Stylelint", "description": "CSS 检查"},
+					},
 				},
-			}},
+				// A single-select question, so clients can show the exclusive shape too.
+				map[string]any{
+					"id": "q2", "multi_select": false, "header": "Git", "prompt": "用哪种方式合并？",
+					"options": []any{
+						map[string]any{"id": "rebase", "label": "Rebase", "description": "线性历史"},
+						map[string]any{"id": "merge", "label": "Merge", "description": "保留合并节点"},
+					},
+				},
+			},
 			"created_at": now.Add(-40 * time.Second).UTC().Format("2006-01-02T15:04:05Z"),
 			"updated_at": now.Add(-40 * time.Second).UTC().Format("2006-01-02T15:04:05Z"),
 		},
