@@ -8,6 +8,11 @@
 #   scripts/device.sh screenshot   # just a screenshot
 #   scripts/device.sh log          # just the app's log (last 2 minutes)
 #   scripts/device.sh logs-follow  # follow the app's log
+#   scripts/device.sh find <text>  # where a widget is (uitest dumpLayout; last line "x y")
+#   scripts/device.sh find --id <id> | --type <type> [--all] [--clickable]
+#   scripts/device.sh tap <x> <y>  # tap physical pixels (as find prints them)
+#   scripts/device.sh swipe <x1> <y1> <x2> <y2> [ms]
+#   scripts/device.sh key <code>   # 1 Home, 2 Back, 3 recent apps… (uitest keyEvent)
 #
 # Requires DEVECO_CLI_STUDIO_PATH and a signed build (scripts/build.sh).
 set -euo pipefail
@@ -17,6 +22,13 @@ bundle="com.mckenzie.cmuxharmony"
 ability="EntryAbility"
 module="entry"
 out="${CMUX_DEVICE_OUT:-build/device}"
+studio="${DEVECO_CLI_STUDIO_PATH:-}"
+hdc="$studio/sdk/default/openharmony/toolchains/hdc"
+[ -x "$hdc" ] || hdc="$hdc.exe"
+# MSYS (Git Bash) rewrites /data/... paths unless told not to.
+hdc() { MSYS_NO_PATHCONV=1 "$hdc" ${CMUX_DEVICE:+-t "$CMUX_DEVICE"} "$@"; }
+
+
 
 count_args() { echo "$#"; }
 
@@ -86,8 +98,29 @@ case "${1:-run}" in
     # shellcheck disable=SC2046
     devecocli log $(pick_device) --bundle-name "$bundle" --follow 2>&1 | sed 's/\x1b\[[0-9;]*m//g'
     ;;
+  find)
+    # A layout dump is in physical pixels, so what it prints is what tap wants.
+    require_device
+    mkdir -p "$out"
+    hdc shell "uitest dumpLayout -p /data/local/tmp/cmux-layout.json" >/dev/null
+    hdc file recv /data/local/tmp/cmux-layout.json "$out/layout.json" >/dev/null
+    shift
+    node tools/ui-find.js "$out/layout.json" "$@"
+    ;;
+  tap)
+    require_device
+    hdc shell "uitest uiInput click $2 $3"
+    ;;
+  swipe)
+    require_device
+    hdc shell "uitest uiInput swipe $2 $3 $4 $5 ${6:-600}"
+    ;;
+  key)
+    require_device
+    hdc shell "uitest uiInput keyEvent $2"
+    ;;
   *)
-    echo "usage: $0 [run|screenshot|log|logs-follow]" >&2
+    echo "usage: $0 [run|screenshot|log|logs-follow|find …|tap x y|swipe x1 y1 x2 y2 [ms]|key code]" >&2
     exit 2
     ;;
 esac

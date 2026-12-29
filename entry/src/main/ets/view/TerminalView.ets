@@ -605,12 +605,14 @@ export struct TerminalView {
               this.pickTerminal();
             })
           if (!this.store.readOnly) {
+            // The whole label is the tap target; the switch itself lets taps through.
             Row({ space: 4 }) {
               Text($r('app.string.terminal_phone_width'))
                 .fontSize(12)
                 .fontColor($r('app.color.text_secondary'))
               Toggle({ type: ToggleType.Switch, isOn: this.store.phoneWidth })
                 .selectedColor($r('app.color.accent'))
+                .hitTestBehavior(HitTestMode.None)
                 .onChange((on: boolean) => {
                   if (on !== this.store.phoneWidth) {
                     this.setPhoneWidth(on);
@@ -619,6 +621,9 @@ export struct TerminalView {
             }
             .alignItems(VerticalAlign.Center)
             .margin({ right: 8 })
+            .onClick(() => {
+              this.setPhoneWidth(!this.store.phoneWidth);
+            })
           }
           Button('A−')
             .fontSize(14)
@@ -648,8 +653,9 @@ export struct TerminalView {
               .fontColor($r('app.color.text_secondary'))
             Toggle({ type: ToggleType.Switch, isOn: this.store.fitWidth })
               .selectedColor($r('app.color.accent'))
+              .hitTestBehavior(HitTestMode.None)
               .onChange((on: boolean) => {
-                // Also fires when the switch follows a programmatic change.
+                // Fires when the switch follows a programmatic change; the Row handles taps.
                 if (on !== this.store.fitWidth) {
                   this.store.fitWidth = on;
                   this.store.persistDisplay();
@@ -658,6 +664,11 @@ export struct TerminalView {
               })
           }
           .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.store.fitWidth = !this.store.fitWidth;
+            this.store.persistDisplay();
+            this.relayout();
+          })
         }
         .width('100%')
         .padding({ left: 12, right: 12, top: 8, bottom: 8 })

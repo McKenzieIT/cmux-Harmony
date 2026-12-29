@@ -196,6 +196,8 @@ func (h *Hub) HandleLine(c *Client, line []byte) {
 		h.handleGateway(c, &req)
 		return
 	}
+	// Method only: parameters carry whatever the user types.
+	h.log.Debug("request", "method", req.Method, "remote", c.remote)
 	if h.rpc == nil {
 		c.Send(cmux.ErrorFrame(req.ID, cmux.CodeUpstreamDown, "gateway is not linked to cmux"))
 		return
