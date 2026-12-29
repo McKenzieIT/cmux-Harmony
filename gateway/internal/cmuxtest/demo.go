@@ -57,6 +57,39 @@ type demoTerminal struct {
 	captures int64
 	// workspaceID is echoed in replay answers, as the real cmux does.
 	workspaceID string
+	// columns and rows are the terminal's own size when no client reports one
+	// (0 means the demo default). Real Macs had 37, 76, 99 and 153 columns.
+	columns, rows int
+	// ticking draws a clock line that changes every second, like a busy
+	// terminal; without it the screen only moves when something is typed, so
+	// the clients' pollers can ease off.
+	ticking bool
+	// ready tells whether the terminal has a live surface right now, as the
+	// real is_ready does; nil means always.
+	ready func(now time.Time) bool
+}
+
+// size is the terminal's grid when no client report is in effect.
+func (t *demoTerminal) size() (int, int) {
+	cols, rows := t.columns, t.rows
+	if cols <= 0 {
+		cols = demoColumns
+	}
+	if rows <= 0 {
+		rows = demoRows
+	}
+	return cols, rows
+}
+
+func (t *demoTerminal) isReady(now time.Time) bool {
+	return t.ready == nil || t.ready(now)
+}
+
+// sometimesNotReady makes a terminal lose its live surface for the first
+// seconds of every period, the way a workspace being restored does; the real
+// cmux then answers a replay with ok and no render_grid.
+func sometimesNotReady(period, down time.Duration) func(time.Time) bool {
+	return func(now time.Time) bool { return now.UnixNano()%int64(period) >= int64(down) }
 }
 
 type demoChoice struct {
@@ -113,11 +146,16 @@ func NewDemo() *Demo {
 		selected:  "ws-api",
 	}
 	now := time.Now()
-	apiTerm := &demoTerminal{surfaceID: "surf-api", title: "zsh", heading: "api-server", body: zshBody(), workspaceID: "ws-api"}
-	docsTerm := &demoTerminal{surfaceID: "surf-docs", title: "zsh", heading: "docs-site", body: docsBody(), choice: docsChoice(), workspaceID: "ws-docs"}
-	dbTerm := &demoTerminal{surfaceID: "surf-db", title: "psql", heading: "迁移", body: dbBody(), workspaceID: "ws-db"}
-	shTerm := &demoTerminal{surfaceID: "surf-db-sh", title: "zsh", heading: "数据迁移", body: zshBody(), workspaceID: "ws-db"}
-	for _, t := range []*demoTerminal{apiTerm, docsTerm, dbTerm, shTerm} {
+	apiTerm := &demoTerminal{surfaceID: "surf-api", title: "zsh", heading: "api-server", body: zshBody(), workspaceID: "ws-api", ticking: true}
+	docsTerm := &demoTerminal{surfaceID: "surf-docs", title: "zsh", heading: "docs-site", body: docsBody(), choice: docsChoice(), workspaceID: "ws-docs", ticking: true}
+	dbTerm := &demoTerminal{surfaceID: "surf-db", title: "psql", heading: "迁移", body: dbBody(), workspaceID: "ws-db", ticking: true}
+	shTerm := &demoTerminal{surfaceID: "surf-db-sh", title: "zsh", heading: "数据迁移", body: zshBody(), workspaceID: "ws-db", ticking: true}
+	// A wide, CJK-heavy agent transcript at the largest size seen on a real Mac.
+	wideTerm := &demoTerminal{surfaceID: "surf-wide", title: "claude", heading: "网关重构", body: wideBody(), workspaceID: "ws-wide", columns: 153, rows: 52, ticking: true}
+	// A quiet terminal whose surface comes and goes: no clock line, so an idle
+	// screen really is idle, and for 5 s of every 30 it has nothing to show.
+	waitTerm := &demoTerminal{surfaceID: "surf-wait", title: "zsh", heading: "等待恢复", body: zshBody(), workspaceID: "ws-wait", ready: sometimesNotReady(30*time.Second, 5*time.Second)}
+	for _, t := range []*demoTerminal{apiTerm, docsTerm, dbTerm, shTerm, wideTerm, waitTerm} {
 		d.terminals[t.surfaceID] = t
 	}
 	d.workspaces = []*demoWorkspace{
@@ -125,6 +163,8 @@ func NewDemo() *Demo {
 		{id: "ws-docs", title: "docs-site", directory: "~/work/docs-site", preview: "Waiting for approval: npm run build", unread: 3, lastActive: now.Add(-5 * time.Second), terminals: []*demoTerminal{docsTerm}, group: "grp-work"},
 		// A quiet workspace: no preview yet, and the Mac has its second terminal focused.
 		{id: "ws-db", title: "数据迁移", directory: "~/work/migration", lastActive: now.Add(-3 * time.Hour), terminals: []*demoTerminal{dbTerm, shTerm}, focused: 1},
+		{id: "ws-wide", title: "网关重构", directory: "~/work/cmux-Harmony/gateway", preview: "✅ 49 passed, 0 failed · 用时 1.2 秒", lastActive: now.Add(-40 * time.Second), terminals: []*demoTerminal{wideTerm}, group: "grp-work"},
+		{id: "ws-wait", title: "等待恢复", directory: "~/work/waiting", lastActive: now.Add(-time.Hour), terminals: []*demoTerminal{waitTerm}},
 	}
 	d.feed = []demoFeedItem{
 		{
@@ -215,6 +255,83 @@ func docsBody() []demoLine {
 	}
 }
 
+// wideBody is an agent transcript at the largest size seen on a real Mac:
+// CJK-heavy, long lines that run past 153 columns and get clipped, box
+// drawing, emoji and syntax-highlighted code, so the grid carries as many
+// spans per screen as a real one.
+func wideBody() []demoLine {
+	line := func(spans ...demoSpan) demoLine { return demoLine(spans) }
+	bar := strings.Repeat("─", 70)
+	return []demoLine{
+		line(demoSpan{" ✻ Welcome to Claude Code", 2}, demoSpan{" " + strings.Repeat(" ", 40) + "v2.1.14", 2}),
+		line(demoSpan{"   /help all commands", 2}, demoSpan{"      ", 0}, demoSpan{"ctrl+r to expand", 2}),
+		{},
+		line(demoSpan{"> 把网关的测试跑一遍，然后对照真实 cmux 的数据，总结还有哪些地方需要打磨。", 8}),
+		{},
+		line(demoSpan{"● 我先看一下仓库结构，然后运行 go test ./...。", 0}),
+		line(demoSpan{"  ⎿  Read  ", 2}, demoSpan{"gateway/internal/cmuxtest/demo.go", 7}, demoSpan{" lines 300-320 ", 2}, demoSpan{"of 800", 2}),
+		line(demoSpan{"    ", 2}, demoSpan{"300", 2}, demoSpan{"  ", 0}, demoSpan{"func", 6}, demoSpan{" primaryTerminal", 0}, demoSpan{"(ws ", 0}, demoSpan{"Workspace", 7}, demoSpan{") ", 0}, demoSpan{"WorkspaceTerminal", 7}, demoSpan{" {", 0}),
+		line(demoSpan{"    ", 2}, demoSpan{"301", 2}, demoSpan{"  ", 0}, demoSpan{"    ", 0}, demoSpan{"if", 6}, demoSpan{" ws == ", 0}, demoSpan{"nil", 3}, demoSpan{" || ", 0}, demoSpan{"len", 4}, demoSpan{"(ws.terminals) == ", 0}, demoSpan{"0", 3}, demoSpan{" {", 0}),
+		line(demoSpan{"    ", 2}, demoSpan{"302", 2}, demoSpan{"  ", 0}, demoSpan{"        ", 0}, demoSpan{"return", 6}, demoSpan{" ", 0}, demoSpan{"nil", 3}),
+		line(demoSpan{"    ", 2}, demoSpan{"303", 2}, demoSpan{"  ", 0}, demoSpan{"    ", 0}, demoSpan{"}", 0}),
+		line(demoSpan{"    ", 2}, demoSpan{"304", 2}, demoSpan{"  ", 0}, demoSpan{"    ", 0}, demoSpan{"for", 6}, demoSpan{" _, t := ", 0}, demoSpan{"range", 6}, demoSpan{" ws.terminals {", 0}),
+		line(demoSpan{"    ", 2}, demoSpan{"305", 2}, demoSpan{"  ", 0}, demoSpan{"        ", 0}, demoSpan{"if", 6}, demoSpan{" t.isFocused {", 0}, demoSpan{" // the Mac has this one focused", 2}),
+		line(demoSpan{"    ", 2}, demoSpan{"306", 2}, demoSpan{"  ", 0}, demoSpan{"            ", 0}, demoSpan{"return", 6}, demoSpan{" t", 0}),
+		line(demoSpan{"    ", 2}, demoSpan{"307", 2}, demoSpan{"  ", 0}, demoSpan{"        ", 0}, demoSpan{"}", 0}),
+		line(demoSpan{"    ", 2}, demoSpan{"308", 2}, demoSpan{"  ", 0}, demoSpan{"    ", 0}, demoSpan{"}", 0}),
+		line(demoSpan{"    ", 2}, demoSpan{"309", 2}, demoSpan{"  ", 0}, demoSpan{"    ", 0}, demoSpan{"return", 6}, demoSpan{" ws.terminals[", 0}, demoSpan{"0", 3}, demoSpan{"]", 0}),
+		line(demoSpan{"    ", 2}, demoSpan{"310", 2}, demoSpan{"  ", 0}, demoSpan{"}", 0}),
+		{},
+		line(demoSpan{"● 运行全部测试：", 0}),
+		line(demoSpan{"  ╭" + bar + "╮", 2}),
+		line(demoSpan{"  │ ", 2}, demoSpan{"│ go test ./...", 0}, demoSpan{strings.Repeat(" ", 52), 0}, demoSpan{"│", 2}),
+		line(demoSpan{"  │ ", 2}, demoSpan{"│ ok   " + pkgPath("cli") + strings.Repeat(" ", 15), 1}, demoSpan{"1.216s", 2}, demoSpan{"  │", 2}),
+		line(demoSpan{"  │ ", 2}, demoSpan{"│ ok   " + pkgPath("cmux") + strings.Repeat(" ", 14), 1}, demoSpan{"8.867s", 2}, demoSpan{"  │", 2}),
+		line(demoSpan{"  │ ", 2}, demoSpan{"│ ok   " + pkgPath("cmuxtest") + strings.Repeat(" ", 10), 1}, demoSpan{"0.617s", 2}, demoSpan{"  │", 2}),
+		line(demoSpan{"  │ ", 2}, demoSpan{"│ ok   " + pkgPath("relay") + strings.Repeat(" ", 13), 1}, demoSpan{"13.560s", 2}, demoSpan{" │", 2}),
+		line(demoSpan{"  │ ", 2}, demoSpan{"│ ok   " + pkgPath("web") + strings.Repeat(" ", 15), 1}, demoSpan{"1.014s", 2}, demoSpan{"  │", 2}),
+		line(demoSpan{"  ╰" + bar + "╯", 2}),
+		line(demoSpan{"● 全部通过 ✅ 7 个包、51 个测试，用时 14 秒。接着我核对了协议文档和两端解码器，发现四处与真实数据不一致的地方（工作区列表里终端的 id 字段、回滚载荷的大小、画面是否变化的判断、未就绪的终端），已经修掉并补了测试，接下来看一下还有哪些地方值得打磨。", 0}),
+		{},
+		line(demoSpan{"● 顺便看了一下工作区状态：", 0}),
+		line(demoSpan{"  On branch ", 2}, demoSpan{"main", 1}, demoSpan{"   Your branch is up to date with ", 2}, demoSpan{"origin/main", 1}, demoSpan{".", 2}),
+		line(demoSpan{"  Changes to be committed:", 2}),
+		line(demoSpan{"    modified:   ", 2}, demoSpan{"gateway/internal/cmuxtest/demo.go", 7}, demoSpan{"  ", 0}, demoSpan{"+56", 1}, demoSpan{" ", 0}, demoSpan{"−12", 6}),
+		line(demoSpan{"    modified:   ", 2}, demoSpan{"gateway/internal/web/static/app.js", 7}, demoSpan{"  ", 0}, demoSpan{"+31", 1}, demoSpan{" ", 0}, demoSpan{"−4", 6}),
+		line(demoSpan{"    new file:   ", 2}, demoSpan{"tools/live-probe.js", 7}, demoSpan{"  ", 0}, demoSpan{"+412", 1}),
+		line(demoSpan{"  Untracked files:", 2}, demoSpan{"   research/", 6}),
+		line(demoSpan{"  包", 4}, demoSpan{"          ", 0}, demoSpan{"测试", 4}, demoSpan{"   ", 0}, demoSpan{"通过", 4}, demoSpan{"   ", 0}, demoSpan{"失败", 4}, demoSpan{"   ", 0}, demoSpan{"耗时", 4}),
+		line(demoSpan{"  cli", 0}, demoSpan{"           ", 0}, demoSpan{"7", 0}, demoSpan{"      ", 0}, demoSpan{"7", 1}, demoSpan{"      ", 0}, demoSpan{"0", 1}, demoSpan{"   ", 0}, demoSpan{"1.2s", 2}),
+		line(demoSpan{"  cmux", 0}, demoSpan{"         ", 0}, demoSpan{"14", 0}, demoSpan{"     ", 0}, demoSpan{"14", 1}, demoSpan{"     ", 0}, demoSpan{"0", 1}, demoSpan{"   ", 0}, demoSpan{"8.9s", 2}),
+		line(demoSpan{"  cmuxtest", 0}, demoSpan{"     ", 0}, demoSpan{"6", 0}, demoSpan{"      ", 0}, demoSpan{"6", 1}, demoSpan{"      ", 0}, demoSpan{"0", 1}, demoSpan{"   ", 0}, demoSpan{"0.6s", 2}),
+		line(demoSpan{"  relay", 0}, demoSpan{"         ", 0}, demoSpan{"19", 0}, demoSpan{"     ", 0}, demoSpan{"19", 1}, demoSpan{"     ", 0}, demoSpan{"0", 1}, demoSpan{"   ", 0}, demoSpan{"13.6s", 2}),
+		line(demoSpan{"  web", 0}, demoSpan{"          ", 0}, demoSpan{"5", 0}, demoSpan{"      ", 0}, demoSpan{"5", 1}, demoSpan{"      ", 0}, demoSpan{"0", 1}, demoSpan{"   ", 0}, demoSpan{"1.0s", 2}),
+		{},
+		line(demoSpan{"  Update(", 3}, demoSpan{"docs/protocol.md", 7}, demoSpan{")", 3}),
+		line(demoSpan{"  + ", 1}, demoSpan{"mobile.workspace.list", 0}, demoSpan{" 返回 {workspaces, groups}，本地接口不带 host_status。", 0}),
+		line(demoSpan{"  + ", 1}, demoSpan{"terminals[] 里终端的 id 字段叫 id，不是 surface_id；每个工作区恰有一个聚焦的终端。", 0}),
+		line(demoSpan{"  + ", 1}, demoSpan{"replay 必须带 max_scrollback_rows: 0，否则一次拉取 1.5 MB、占用 Mac 主线程 144 ms。", 0}),
+		line(demoSpan{"  - ", 6}, demoSpan{"render_revision 是抓取计数器，不能用来判断画面没变；改为比较帧内容。", 0}),
+		{},
+		line(demoSpan{"● 总结：对照真实数据之后，还有三处值得打磨：", 0}),
+		line(demoSpan{"  1. 终端页在 153 列的网格上默认固定字号、需要左右滑动；「按手机宽度」能解决，但入口藏得深。", 0}),
+		line(demoSpan{"  2. 工作区列表没有按分组显示——真实的 Mac 上有 3 个分组、11 个工作区，其中两个同名。", 0}),
+		line(demoSpan{"  3. 审批页在只读模式下只是禁用了按钮，没有说明为什么不能操作。", 0}),
+		{},
+		line(demoSpan{"  ⏵⏵ bypass permissions on (shift+tab to cycle)", 2}),
+		{},
+	}
+}
+
+// pkgPath is a Go import path under the gateway.
+func pkgPath(pkg string) string {
+	p := "github.com/McKenzieIT/cmux-Harmony/gateway"
+	if pkg != "" {
+		p += "/internal/" + pkg
+	}
+	return p
+}
+
 // docsChoice is the approval prompt shown in the docs-site terminal.
 func docsChoice() *demoChoice {
 	return &demoChoice{
@@ -274,7 +391,7 @@ func (d *Demo) workspaceList() map[string]any {
 			focused := i == ws.focused
 			terms = append(terms, map[string]any{
 				"id": t.surfaceID, "title": t.title, "current_directory": ws.directory,
-				"is_ready": true, "is_focused": focused, "agent_source": nil, "agent_state": nil,
+				"is_ready": t.isReady(time.Now()), "is_focused": focused, "agent_source": nil, "agent_state": nil,
 			})
 			surfaces = append(surfaces, map[string]any{
 				"surface_id": t.surfaceID, "kind": "terminal", "title": t.title, "is_focused": focused, "file_path": nil,
@@ -573,31 +690,12 @@ func (t *demoTerminal) grid(now time.Time, cols, rows int) []any {
 		put(row, line)
 		row++
 	}
-	put(rows-3, demoLine{{fmt.Sprintf("⏱ %s   rev %d", now.Format("15:04:05"), 1000+now.Unix()), 2}})
+	if t.ticking {
+		put(rows-3, demoLine{{fmt.Sprintf("⏱ %s   rev %d", now.Format("15:04:05"), 1000+now.Unix()), 2}})
+	}
 	put(rows-2, append(append(demoLine{}, prompt...), demoLine{{t.typed, 0}}...))
 	put(rows-1, demoLine{{fmt.Sprintf(" %s ", t.heading), 5}, {fmt.Sprintf("  %d cols × %d rows ", cols, rows), 5}})
 	return spans
-}
-
-// demoTruncate shortens text to at most cols cells, keeping whole characters.
-func demoTruncate(text string, cols int) string {
-	if cols <= 0 {
-		return ""
-	}
-	var b strings.Builder
-	width := 0
-	for _, r := range text {
-		w := 2
-		if r < 0x1100 {
-			w = 1
-		}
-		if width+w > cols {
-			break
-		}
-		b.WriteRune(r)
-		width += w
-	}
-	return b.String()
 }
 
 // reportTTL is how long a size report stays in effect after the client stops
@@ -617,7 +715,14 @@ func (d *Demo) replay(req Request, reply ReplyFunc) {
 	if t.choice == nil && !t.choiceAgain.IsZero() && now.After(t.choiceAgain) {
 		t.choice, t.choiceAgain = docsChoice(), time.Time{}
 	}
-	cols, rows := demoColumns, demoRows
+	if !t.isReady(now) {
+		// No live surface (a workspace being restored): the real cmux answers
+		// ok with no grid at all, and the clients show "not ready" and retry.
+		d.mu.Unlock()
+		reply(true, map[string]any{"surface_id": t.surfaceID, "workspace_id": t.workspaceID, "seq": 0, "host_elapsed_ms": 1}, "", "")
+		return
+	}
+	cols, rows := t.size()
 	if p.ClientID != "" && p.Columns > 0 && p.Rows > 0 {
 		t.reported = p.clamp()
 		t.reportedAt = now
@@ -758,19 +863,6 @@ func demoStyleTable() []map[string]any {
 		out = append(out, m)
 	}
 	return out
-}
-
-// demoWidth counts terminal cells the way the clients do: CJK and emoji take two.
-func demoWidth(text string) int {
-	w := 0
-	for _, r := range text {
-		if r >= 0x1100 {
-			w += 2
-		} else {
-			w++
-		}
-	}
-	return w
 }
 
 // cursorColumn is where the terminal cursor is drawn on the command line.

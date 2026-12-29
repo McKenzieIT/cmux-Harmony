@@ -59,7 +59,7 @@ gateway/internal/web/static
 └── app.js       界面与交互：连接与重连、各页面、画布绘制、输入
 ```
 
-`proto.js` 的单元测试在 `js_tests/`，`go test` 会在装有 Node 的机器上自动运行它们。可以用 `go test -tags manual -run TestManualServe ./internal/relay` 起一个带演示数据的网关（模拟 cmux、每秒变化的终端画面、待审批项），在浏览器里手动验证。
+`proto.js` 的单元测试在 `js_tests/`，`go test` 会在装有 Node 的机器上自动运行它们。可以用 `go test -count=1 -tags manual -run TestManualServe ./internal/relay` 起一个带演示数据的网关（模拟 cmux、每秒变化的终端画面、一个 153×52 的中文长行终端、一个周期性"未就绪"的终端、待审批项；`-count=1` 不能省，否则 Go 会复用缓存的结果而不启动），在浏览器里手动验证。模拟器要用宿主机的局域网 IP 连接：`CMUX_DEMO_LISTEN=0.0.0.0:9477`。
 
 ## App 的分层
 

@@ -128,7 +128,7 @@ To try the clients by hand without a Mac, run the gateway against the demo
 fake, then open the address it prints in a browser:
 
 ```sh
-go test -tags manual -run TestManualServe ./internal/relay -v -timeout 30m
+go test -count=1 -tags manual -run TestManualServe ./internal/relay -v -timeout 30m
 # OPEN http://127.0.0.1:9477/#v=1&t=demo-token-0123456789abcdef&n=Demo+Mac
 ```
 

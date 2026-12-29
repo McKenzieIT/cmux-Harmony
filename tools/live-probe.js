@@ -51,10 +51,11 @@ const READ_ONLY = {
 // ---------------------------------------------------------------- args
 
 function parseArgs(argv) {
-  const out = { seconds: 10, capture: '' };
+  const out = { seconds: 10, capture: '', replays: MAX_REPLAYS };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--seconds') out.seconds = Number(argv[++i]);
+    else if (a === '--replays') out.replays = Number(argv[++i]);
     else if (a === '--capture') out.capture = argv[++i];
     else if (a.startsWith('--capture=')) out.capture = a.slice('--capture='.length);
     else if (a === '-h' || a === '--help') out.help = true;
@@ -69,7 +70,7 @@ const PORT = Number(process.env.CMUX_HARMONY_PORT || '9477');
 const TOKEN = process.env.CMUX_HARMONY_TOKEN || '';
 
 if (args.help || !HOST || !TOKEN) {
-  console.error('usage: CMUX_HARMONY_HOST=<mac> CMUX_HARMONY_PORT=<port> CMUX_HARMONY_TOKEN=<token> node tools/live-probe.js [--seconds N] [--capture FILE]');
+  console.error('usage: CMUX_HARMONY_HOST=<mac> CMUX_HARMONY_PORT=<port> CMUX_HARMONY_TOKEN=<token> node tools/live-probe.js [--seconds N] [--replays N] [--capture FILE]');
   process.exit(2);
 }
 
@@ -396,7 +397,8 @@ async function main() {
     for (const w of ordered) {
       if (w.terminals.length) targets.push({ ws: w, surfaceId: w.terminals[0].surfaceId });
     }
-    const chosen = targets.slice(0, MAX_REPLAYS);
+    const limit = Number.isFinite(args.replays) && args.replays > 0 ? args.replays : MAX_REPLAYS;
+    const chosen = targets.slice(0, limit);
     if (targets.length > chosen.length) info('replaying ' + chosen.length + ' of ' + targets.length + ' terminals');
     capture.frames.replays = [];
     const times = [];

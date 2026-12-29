@@ -302,8 +302,8 @@ func TestDemoWorkspaceActions(t *testing.T) {
 	rename := d.handlers["workspace.rename"]
 	action := d.handlers["workspace.action"]
 
-	if titles := demoTitles(t, list); len(titles) != 3 {
-		t.Fatalf("the demo starts with 3 workspaces, got %v", titles)
+	if titles := demoTitles(t, list); len(titles) != 5 {
+		t.Fatalf("the demo starts with 5 workspaces, got %v", titles)
 	}
 
 	ok, res, code := workspaceCall(t, create, map[string]any{"title": "新玩具", "working_directory": "~/work/new", "focus": false})
@@ -369,4 +369,90 @@ func TestDemoWorkspaceActions(t *testing.T) {
 	if ok, _, code = workspaceCall(t, closeWs, map[string]any{"workspace_id": id}); ok || code != "not_found" {
 		t.Fatalf("closing again should fail with not_found, got ok=%v code=%s", ok, code)
 	}
+}
+
+// TestDemoRealisticGrids: the wide terminal replays at its own 153x52, every
+// span sits inside the grid and tiles its row when measured the way the
+// clients measure, a long line is clipped exactly at the last column, and a
+// terminal without a live surface answers ok with no grid, as a real cmux does.
+func TestDemoRealisticGrids(t *testing.T) {
+	d := NewDemo()
+	defer d.Close()
+	replay := d.handlers["mobile.terminal.replay"]
+	list := d.handlers["mobile.workspace.list"]
+
+	grid := replayGrid(t, replay, "surf-wide", nil)
+	if asInt(t, grid["columns"]) != 153 || asInt(t, grid["rows"]) != 52 {
+		t.Fatalf("the wide terminal should replay at 153x52, got %vx%v", grid["columns"], grid["rows"])
+	}
+	spans := grid["row_spans"].([]any)
+	if len(spans) < 200 {
+		t.Fatalf("the wide grid should carry hundreds of spans, got %d", len(spans))
+	}
+	type cell struct{ col, end int }
+	rows := map[int][]cell{}
+	widest := 0
+	for _, s := range spans {
+		m := s.(map[string]any)
+		col, row := asInt(t, m["column"]), asInt(t, m["row"])
+		text := m["text"].(string)
+		end := col + demoWidth(text)
+		if row < 0 || row >= 52 || col < 0 || end > 153 || text == "" {
+			t.Fatalf("span outside the grid or empty: %v", m)
+		}
+		if end > widest {
+			widest = end
+		}
+		rows[row] = append(rows[row], cell{col, end})
+	}
+	if widest != 153 {
+		t.Fatalf("a long line should be clipped exactly at the last column; widest span ends at %d", widest)
+	}
+	for row, cells := range rows {
+		for i := 1; i < len(cells); i++ {
+			if cells[i].col != cells[i-1].end {
+				t.Fatalf("row %d: span %d starts at %d, the previous one ends at %d", row, i, cells[i].col, cells[i-1].end)
+			}
+		}
+	}
+	if text := gridText(t, replay, "surf-wide"); !strings.Contains(text, "全部通过") || !strings.Contains(text, "╭") {
+		t.Fatalf("the wide body should carry its CJK transcript and box drawing, got %q", text[:80])
+	}
+
+	// is_ready follows the surface, and a replay without one answers ok and no grid.
+	wait := d.terminals["surf-wait"]
+	if got := demoWorkspaceRow(t, list, "ws-wait")["terminals"].([]any)[0].(map[string]any)["is_ready"]; got != wait.isReady(time.Now()) {
+		t.Fatalf("is_ready should follow the surface: list says %v", got)
+	}
+	wait.ready = func(time.Time) bool { return false }
+	var ok bool
+	var result map[string]any
+	replay(Request{Params: json.RawMessage(`{"surface_id":"surf-wait"}`)},
+		func(o bool, res any, code, message string) { ok, result = o, res.(map[string]any) })
+	if !ok || result["render_grid"] != nil || result["surface_id"] != "surf-wait" {
+		t.Fatalf("a terminal without a live surface should answer ok with no grid, got ok=%v %v", ok, result)
+	}
+	wait.ready = nil
+	if asInt(t, replayGrid(t, replay, "surf-wait", nil)["columns"]) != demoColumns {
+		t.Fatalf("the terminal should replay again once it has a surface")
+	}
+
+	// A phone-width report overrides the terminal's own size, as on a real cmux.
+	if g := replayGrid(t, replay, "surf-wide", phoneReport); asInt(t, g["columns"]) != 60 || asInt(t, g["rows"]) != 30 {
+		t.Fatalf("a size report should re-lay the wide terminal out, got %vx%v", g["columns"], g["rows"])
+	}
+}
+
+// asInt reads a number out of a demo result, which is a Go map (int) when a
+// handler is called directly and JSON (float64) after a round trip.
+func asInt(t *testing.T, v any) int {
+	t.Helper()
+	switch n := v.(type) {
+	case int:
+		return n
+	case float64:
+		return int(n)
+	}
+	t.Fatalf("not a number: %v (%T)", v, v)
+	return 0
 }
