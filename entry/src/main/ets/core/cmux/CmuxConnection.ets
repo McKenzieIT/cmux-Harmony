@@ -54,6 +54,8 @@ export type UpstreamHandler = (state: UpstreamState) => void;
 const REQUEST_TIMEOUT_MS: number = 20000;
 const RECONNECT_MIN_MS: number = 1000;
 const RECONNECT_MAX_MS: number = 15000;
+// How long an open socket that reported an error gets to close on its own.
+const ERROR_CLOSE_GRACE_MS: number = 3000;
 
 export function rpcOk(result: Object | null): RpcResult {
   const r: RpcResult = { ok: true, result: result, error: null };
@@ -122,23 +124,28 @@ export class CmuxConnection {
     this.ws = null;
     this.session++;
     if (ws !== null) {
-      try {
-        // off() has no argument-less overload: unsubscribe each event by name.
-        ws.off('open');
-        ws.off('message');
-        ws.off('close');
-        ws.off('error');
-        ws.close({ code: 1000, reason: 'client closed' }).catch((err: BusinessError) => {
-          Log.debug('close: ' + err.message);
-        });
-      } catch (e) {
-        Log.debug('close threw');
-      }
+      this.dispose(ws);
     }
     this.failAllPending('gateway_upstream_down', 'disconnected');
     if (this.stateValue !== ConnState.Disconnected) {
       this.stateValue = ConnState.Disconnected;
       this.notifyState('');
+    }
+  }
+
+  /** Drops a socket that is no longer ours. A socket that never opened rejects the close, which is fine. */
+  private dispose(ws: webSocket.WebSocket): void {
+    try {
+      // off() has no argument-less overload: unsubscribe each event by name.
+      ws.off('open');
+      ws.off('message');
+      ws.off('close');
+      ws.off('error');
+      ws.close({ code: 1000, reason: 'client closed' }).catch((err: BusinessError) => {
+        Log.debug('close: ' + err.message);
+      });
+    } catch (e) {
+      Log.debug('close threw');
     }
   }
 
@@ -227,9 +234,32 @@ export class CmuxConnection {
         if (session !== this.session) {
           return;
         }
-        // A close event follows; remember why for the status line.
-        this.lastError = err.message;
-        Log.warn('websocket error: ' + err.message);
+        // The error usually carries no message on HarmonyOS, so one is made up.
+        let reason = 'websocket error';
+        if (typeof err.message === 'string' && err.message !== '') {
+          reason = err.message;
+        }
+        // A close event normally follows; remember why for the status line.
+        this.lastError = reason;
+        Log.warn('websocket error: ' + reason);
+        if (!settled) {
+          // On HarmonyOS 7.0 a failed connect reports this error and never
+          // closes (seen on the emulator, 2026-12-30): ending the attempt here
+          // is what lets the retry start; otherwise the app sits in
+          // "Connecting…" for good.
+          settled = true;
+          this.handleClosed(session, reason);
+          this.dispose(ws);
+          reject(new Error(reason));
+          return;
+        }
+        // An error on an open connection is followed by close, but a socket
+        // that only errors must not stay "Connected" for good either.
+        setTimeout((): void => {
+          if (session === this.session && this.ws === ws && this.isConnected) {
+            this.handleClosed(session, 'error without close');
+          }
+        }, ERROR_CLOSE_GRACE_MS);
       });
       const headers: AuthHeaders = { Authorization: 'Bearer ' + this.token };
       const options: webSocket.WebSocketRequestOptions = { header: headers };
