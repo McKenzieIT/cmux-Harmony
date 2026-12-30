@@ -67,8 +67,12 @@ function* walk(dir) {
   }
 }
 
-/** Maps string name -> sorted list of the files that ask for it. */
-function findUsages() {
+/**
+ * Maps string name -> sorted list of the files that ask for it. A name picked at
+ * runtime (RES.string(cond ? 'a' : 'b')) is a quoted literal like any other, so
+ * the second pass counts every quoted literal that happens to be a string name.
+ */
+function findUsages(names) {
   const used = new Map();
   const use = (name, file) => {
     const list = used.get(name) || [];
@@ -79,13 +83,27 @@ function findUsages() {
   };
   const forms = [
     /\$r\(\s*'app\.string\.([A-Za-z0-9_]+)'/g, // UI code
-    /RES\.string\(\s*'([A-Za-z0-9_]+)'/g // stores and services
+    /RES\.string\(\s*'([A-Za-z0-9_]+)'/g, // stores and services
+    /'([A-Za-z0-9_]+)'/g // any quoted name (covers the dynamic case)
   ];
+  const onlyKnown = (name) => names.has(name);
   for (const file of walk(srcDir)) {
     const text = fs.readFileSync(file, 'utf8');
     const rel = path.relative(repo, file).split(path.sep).join('/');
     for (const re of forms) {
       for (const m of text.matchAll(re)) {
+        if (re === forms[2] && !onlyKnown(m[1])) {
+          continue;
+        }
+        use(m[1], rel);
+      }
+    }
+  }
+  // The module and app profiles ask for strings by name too ($string:label).
+  for (const rel of ['entry/src/main/module.json5', 'AppScope/app.json5']) {
+    const text = fs.readFileSync(path.join(repo, rel), 'utf8');
+    for (const m of text.matchAll(/\$string:([A-Za-z0-9_]+)/g)) {
+      if (onlyKnown(m[1])) {
         use(m[1], rel);
       }
     }
@@ -96,7 +114,7 @@ function findUsages() {
 // ---------------------------------------------------------------- check
 
 const tables = new Map(LOCALES.map((l) => [l, readStrings(l)]));
-const used = findUsages();
+const used = findUsages(new Set(tables.get('base').keys()));
 
 for (const locale of LOCALES) {
   for (const [name, files] of used) {
