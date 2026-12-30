@@ -1432,6 +1432,212 @@ const WIDE = [
     }
   }
 
+  // ---------------------------------------------------------------- key bar
+  // The terminal's key bar: which keys exist, the bytes each sends, and the
+  // sticky modifiers. Mirrors core/terminal/KeyBar.ets in the native app; the
+  // keys and their bytes follow the official iOS client's accessory bar (cmux
+  // v0.65.2.2, TerminalInputAccessoryAction.output and TerminalKeyEncoder).
+
+  const KEY_DEFS = [
+    { id: 'control', label: '⌃', seq: '' },
+    { id: 'alternate', label: '⌥', seq: '' },
+    { id: 'command', label: '⌘', seq: '' },
+    { id: 'shift', label: '⇧', seq: '' },
+    { id: 'paste', label: '', seq: '' },
+    { id: 'tab', label: 'Tab', seq: '\t' },
+    { id: 'escape', label: 'Esc', seq: '\u001b' },
+    { id: 'return', label: '⏎', seq: '\r' },
+    { id: 'ctrlC', label: '^C', seq: '\u0003' },
+    { id: 'ctrlD', label: '^D', seq: '\u0004' },
+    { id: 'ctrlL', label: 'Clear', seq: '\u000c' },
+    { id: 'up', label: '↑', seq: '\u001b[A' },
+    { id: 'down', label: '↓', seq: '\u001b[B' },
+    { id: 'left', label: '←', seq: '\u001b[D' },
+    { id: 'right', label: '→', seq: '\u001b[C' },
+    { id: 'home', label: 'Home', seq: '\u001b[H' },
+    { id: 'end', label: 'End', seq: '\u001b[F' },
+    { id: 'pageUp', label: 'PgUp', seq: '\u001b[5~' },
+    { id: 'pageDown', label: 'PgDn', seq: '\u001b[6~' },
+    { id: 'ctrlZ', label: '^Z', seq: '\u001a' },
+    { id: 'tilde', label: '~', seq: '~' },
+    { id: 'pipe', label: '|', seq: '|' },
+    { id: 'dollar', label: '$', seq: '$' },
+    { id: 'slash', label: '/', seq: '/' },
+    { id: 'at', label: '@', seq: '@' },
+    { id: 'del', label: 'Del', seq: '\u001b[3~' }
+  ];
+
+  const DEFAULT_KEY_IDS = [
+    'control', 'alternate', 'command', 'shift', 'paste',
+    'tab', 'escape', 'return', 'ctrlC', 'ctrlD',
+    'up', 'down', 'left', 'right', 'home', 'end', 'pageUp', 'pageDown',
+    'tilde', 'pipe', 'dollar', 'slash', 'at'
+  ];
+
+  /** How long after a tap a second tap on the same modifier makes it sticky. */
+  const STICKY_INTERVAL_MS = 400;
+
+  function keyDef(id) {
+    for (const k of KEY_DEFS) {
+      if (k.id === id) {
+        return k;
+      }
+    }
+    return null;
+  }
+
+  function isModifier(id) {
+    return id === 'control' || id === 'alternate' || id === 'command' || id === 'shift';
+  }
+
+  /** The layout on a fresh install: the default bar, every key listed once. */
+  function defaultKeyLayout() {
+    const out = DEFAULT_KEY_IDS.map((id) => ({ id: id, shown: true }));
+    for (const k of KEY_DEFS) {
+      if (DEFAULT_KEY_IDS.indexOf(k.id) < 0) {
+        out.push({ id: k.id, shown: false });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The saved layout made whole, as the native app's resolveLayout: the saved
+   * entries keep their order and shown flag; ids that name no key are dropped;
+   * a key the layout never mentions follows at the end. Every key once.
+   */
+  function resolveKeyLayout(saved) {
+    const out = [];
+    for (const e of saved || []) {
+      if (e && keyDef(e.id) !== null && !out.some((o) => o.id === e.id)) {
+        out.push({ id: e.id, shown: e.shown === true });
+      }
+    }
+    for (const k of KEY_DEFS) {
+      if (!out.some((o) => o.id === k.id)) {
+        out.push({ id: k.id, shown: DEFAULT_KEY_IDS.indexOf(k.id) >= 0 });
+      }
+    }
+    return out;
+  }
+
+  /** The keys on the bar, in order. */
+  function shownKeys(layout) {
+    return resolveKeyLayout(layout).filter((e) => e.shown).map((e) => keyDef(e.id)).filter((k) => k !== null);
+  }
+
+  /**
+   * The sticky modifiers, as the official app's TerminalInputModifierState: at
+   * most one armed at a time; a tap arms it for the next key; a second tap
+   * within STICKY_INTERVAL_MS makes it sticky; tapping a sticky one turns it
+   * off. The caller supplies the time.
+   */
+  class ModifierState {
+    constructor() {
+      this.armed = '';
+      this.sticky = false;
+      this.lastTapAt = -1;
+    }
+
+    get current() {
+      return this.armed;
+    }
+
+    isSticky() {
+      return this.armed !== '' && this.sticky;
+    }
+
+    clear() {
+      this.armed = '';
+      this.sticky = false;
+      this.lastTapAt = -1;
+    }
+
+    tap(id, now) {
+      if (!isModifier(id)) {
+        return;
+      }
+      if (this.armed === id && this.sticky) {
+        this.clear();
+        return;
+      }
+      if (this.armed === id && !this.sticky && this.lastTapAt >= 0 && now - this.lastTapAt < STICKY_INTERVAL_MS) {
+        this.sticky = true;
+        this.lastTapAt = -1;
+        return;
+      }
+      const wasArmed = this.armed === id;
+      this.clear();
+      if (!wasArmed) {
+        this.armed = id;
+        this.lastTapAt = now;
+      }
+    }
+
+    /** After a key went out with the modifier: a one-shot is spent, a sticky one stays. */
+    consume() {
+      if (this.armed !== '' && !this.sticky) {
+        this.clear();
+      }
+    }
+  }
+
+  function isAsciiChar(text) {
+    return text.length === 1 && text.charCodeAt(0) < 0x80;
+  }
+
+  /** Ctrl+key: the control byte for a letter, and the aliases the official app encodes. */
+  function controlBytes(seq) {
+    if (!isAsciiChar(seq)) {
+      return '';
+    }
+    const aliases = { ' ': '\u0000', '2': '\u0000', '3': '\u001b', '4': '\u001c', '5': '\u001d', '6': '\u001e', '7': '\u001f', '/': '\u001f', '?': '\u007f' };
+    if (aliases[seq] !== undefined) {
+      return aliases[seq];
+    }
+    const upper = seq.toUpperCase().charCodeAt(0);
+    return upper >= 0x40 && upper <= 0x5f ? String.fromCharCode(upper & 0x1f) : '';
+  }
+
+  /** ⌘+letter as the readline shortcuts of the Mac's terminal. */
+  function commandBytes(seq) {
+    if (!isAsciiChar(seq)) {
+      return '';
+    }
+    const at = ['a', 'e', 'k', 'u', 'w', 'l', 'c', 'd'].indexOf(seq.toLowerCase());
+    return at >= 0 ? ['\u0001', '\u0005', '\u000b', '\u0015', '\u0017', '\u000c', '\u0003', '\u0004'][at] : '';
+  }
+
+  /**
+   * The bytes for a key with an armed modifier, following TerminalKeyEncoder:
+   * Ctrl+letter is the letter's control byte; Alt prefixes ESC (so Alt+left
+   * and Alt+right move by words); Command maps a letter to a readline
+   * shortcut; Shift only changes Tab. '' when there is no encoding, and the
+   * caller sends the plain key instead.
+   */
+  function encodeKey(mod, seq) {
+    if (mod === 'control') {
+      return controlBytes(seq);
+    }
+    if (mod === 'alternate') {
+      if (seq === '\u001b[D' || seq === '\u001b[C') {
+        // Alt+left / Alt+right: back or forward a word
+        return '\u001b' + (seq === '\u001b[D' ? 'b' : 'f');
+      }
+      if (seq === '\u007f') {
+        return '\u001b\u007f';
+      }
+      return isAsciiChar(seq) ? '\u001b' + seq : '';
+    }
+    if (mod === 'command') {
+      return commandBytes(seq);
+    }
+    if (mod === 'shift') {
+      return seq === '\t' ? '\u001b[Z' : seq;
+    }
+    return seq;
+  }
+
   const api = {
     asObject: asObject,
     charWidth: charWidth,
@@ -1449,6 +1655,15 @@ const WIDE = [
     decodeSurfaceText: decodeSurfaceText,
     CUSTOM_ANSWER_ID: CUSTOM_ANSWER_ID,
     composeQuestionSelections: composeQuestionSelections,
+    KEY_DEFS: KEY_DEFS,
+    DEFAULT_KEY_IDS: DEFAULT_KEY_IDS,
+    STICKY_INTERVAL_MS: STICKY_INTERVAL_MS,
+    defaultKeyLayout: defaultKeyLayout,
+    resolveKeyLayout: resolveKeyLayout,
+    shownKeys: shownKeys,
+    isModifier: isModifier,
+    encodeKey: encodeKey,
+    ModifierState: ModifierState,
     decodeFeedList: decodeFeedList,
     decodeEvent: decodeEvent,
     decodeGateway: decodeGateway,

@@ -3,6 +3,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { Log } from '../common/Logger';
 import { PeriodicPoller } from '../core/Poller';
 import { ApplyResult, GridModel } from '../core/terminal/GridModel';
+import { encodeKey, isModifier, KeyDef, KeyLayoutEntry, KeyModifier, keyName, ModifierState, resolveLayout, shownKeys } from '../core/terminal/KeyBar';
 import { PlacedCluster, layoutSpan } from '../core/terminal/Cluster';
 import { DEFAULT_FIT, DEFAULT_FONT } from '../core/terminal/DisplayStore';
 import { PhoneGrid, ViewportReport, phoneGrid, supportsSharedSizing, viewportReport } from '../core/terminal/SharedSizing';
@@ -10,31 +11,11 @@ import { GridStyle, Workspace, WorkspaceSurface, WorkspaceTerminal, decodeReplay
 import { RES } from '../common/Res';
 import { AppStore, describeError } from '../store/AppStore';
 
-interface KeyDef {
-  label: string;
-  seq: string;
-}
-
-  /** Pixel size of one terminal cell, in vp. */
+/** Pixel size of one terminal cell, in vp. */
 interface CellSize {
   width: number;
   height: number;
 }
-
-/** Soft keyboards cannot produce these, so they live on a key bar. */
-/** Most used first: they are the ones visible without scrolling on a phone. */
-const KEYS: KeyDef[] = [
-  { label: '↑', seq: '\u001b[A' },
-  { label: '↓', seq: '\u001b[B' },
-  { label: '←', seq: '\u001b[D' },
-  { label: '→', seq: '\u001b[C' },
-  { label: '⌫', seq: '\u007f' },
-  { label: 'Enter', seq: '\r' },
-  { label: 'Esc', seq: '\u001b' },
-  { label: 'Ctrl-C', seq: '\u0003' },
-  { label: 'Tab', seq: '\t' },
-  { label: 'Del', seq: '\u001b[3~' }
-];
 
 const FALLBACK_BG: string = '#1E1E1E';
 const FALLBACK_FG: string = '#D4D4D4';
@@ -105,8 +86,14 @@ export struct TerminalView {
   @Local textOpen: boolean = false;
   @Local textLoading: boolean = false;
   @Local terminalText: string = '';
+  /** The key bar's settings sheet: which keys show, in what order. */
+  @Local keysOpen: boolean = false;
   /** The latest frame was the alternate screen: a full-screen app is running (Claude Code, codex…). */
   @Local onAltScreen: boolean = false;
+  /** The sticky modifiers (⌃ ⌥ ⌘ ⇧); armed and sticky states light their key. */
+  private modifiers: ModifierState = new ModifierState();
+  /** The armed modifier as the bar sees it: '' none, else 'id' armed, 'id*' sticky. */
+  @Local modifierShown: string = '';
   /** Identifies this device's size reports to cmux. */
   private clientId: string = 'harmony-' + Math.floor(Math.random() * 0xFFFFFFFF).toString(16) +
     '-' + Date.now().toString(16);
@@ -516,10 +503,195 @@ export struct TerminalView {
       return;
     }
     this.draft = '';
+    // A single character takes the armed modifier along, as a key would:
+    // Alt+b is ESC b, ⌘a goes to the start of the line. Longer text is a
+    // paste and spends the modifier untouched.
+    if (text.length === 1 && this.modifiers.current !== KeyModifier.None) {
+      const key = encodeKey(this.modifiers.current, text);
+      this.modifiers.consume();
+      this.refreshModifier();
+      if (key !== '') {
+        await this.sendKey(key);
+        return;
+      }
+    } else if (this.modifiers.current !== KeyModifier.None) {
+      this.modifiers.consume();
+      this.refreshModifier();
+    }
     const ok = await this.store.sendText(this.surfaceId(), text, submit);
     if (ok) {
       this.poller.kick();
     }
+  }
+
+  /** A key on the bar: a modifier is armed rather than sent, anything else goes out with it. */
+  private async tapKey(k: KeyDef): Promise<void> {
+    if (isModifier(k.id)) {
+      this.modifiers.tap(k.id, Date.now());
+      this.refreshModifier();
+      return;
+    }
+    const mod = this.modifiers.current;
+    if (mod !== KeyModifier.None) {
+      const encoded = encodeKey(mod, k.seq);
+      this.modifiers.consume();
+      this.refreshModifier();
+      // The combination has no encoding: the plain key goes instead.
+      await this.sendKey(encoded === '' ? k.seq : encoded);
+      return;
+    }
+    await this.sendKey(k.seq);
+  }
+
+  /** Lets the bar show which modifier is armed, and whether it is sticky. */
+  private refreshModifier(): void {
+    const mod = this.modifiers.current;
+    this.modifierShown = mod === KeyModifier.None ? '' : (this.modifiers.isSticky() ? mod + '*' : mod);
+  }
+
+  /** A modifier key: highlighted while armed, more so while sticky. */
+  @Builder
+  modifierKey(k: KeyDef) {
+    Button(k.label)
+      .fontSize(15)
+      .height(34)
+      .width(44)
+      .padding(0)
+      .fontColor(this.modifierColor(k.id))
+      .backgroundColor(this.modifierOn(k.id) ? $r('app.color.accent') : $r('app.color.background'))
+      .borderWidth(this.modifierOn(k.id) ? 0 : 1)
+      .borderColor($r('app.color.border'))
+      .onClick(() => {
+        this.tapKey(k);
+      })
+  }
+
+  private modifierOn(id: string): boolean {
+    return this.modifierShown === id || this.modifierShown === id + '*';
+  }
+
+  private modifierColor(id: string): Resource {
+    if (this.modifierShown === id + '*') {
+      return $r('app.color.on_accent');
+    }
+    if (this.modifierShown === id) {
+      return $r('app.color.on_accent');
+    }
+    return $r('app.color.text_primary');
+  }
+
+  /** The paste key: the clipboard's text goes into the terminal, without a return. */
+  @Builder
+  pasteKey() {
+    Button($r('app.string.terminal_clip_paste'))
+      .fontSize(13)
+      .height(34)
+      .fontColor($r('app.color.text_primary'))
+      .backgroundColor($r('app.color.background'))
+      .onClick(() => {
+        this.pasteClipboard();
+      })
+  }
+
+  /**
+   * The key bar's settings: every key on its own row with a switch and arrows
+   * to move it, and a way back to the default bar. Changes apply at once and
+   * are kept for the next launch.
+   */
+  @Builder
+  keysOverlay() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor($r('app.color.scrim'))
+        .onClick(() => {
+          this.keysOpen = false;
+        })
+      Column({ space: 10 }) {
+        Text($r('app.string.terminal_keys_title'))
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+          .width('100%')
+          .textAlign(TextAlign.Center)
+        Text($r('app.string.terminal_keys_hint'))
+          .fontSize(12)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+        Scroll() {
+          Column({ space: 4 }) {
+            ForEach(this.store.keyLayout, (e: KeyLayoutEntry) => {
+              Row({ space: 8 }) {
+                Text(RES.string(keyName(e.id)))
+                  .fontSize(14)
+                  .fontColor($r('app.color.text_primary'))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                Button('‹')
+                  .fontSize(18)
+                  .height(32)
+                  .width(36)
+                  .padding(0)
+                  .fontColor($r('app.color.text_primary'))
+                  .backgroundColor($r('app.color.background'))
+                  .onClick(() => {
+                    this.store.moveKey(e.id, -1);
+                  })
+                Button('›')
+                  .fontSize(18)
+                  .height(32)
+                  .width(36)
+                  .padding(0)
+                  .fontColor($r('app.color.text_primary'))
+                  .backgroundColor($r('app.color.background'))
+                  .onClick(() => {
+                    this.store.moveKey(e.id, 1);
+                  })
+                Toggle({ type: ToggleType.Switch, isOn: e.shown })
+                  .selectedColor($r('app.color.accent'))
+                  .hitTestBehavior(HitTestMode.None)
+              }
+              .width('100%')
+              .height(48)
+              .onClick(() => {
+                // The whole row is the tap target, the switch lets taps through.
+                this.store.setKeyShown(e.id, !e.shown);
+              })
+            }, (e: KeyLayoutEntry): string => e.id + ':' + (e.shown ? '1' : '0') + ':' + this.store.keyLayout.indexOf(e).toString())
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .height('55%')
+        .scrollable(ScrollDirection.Vertical)
+        .scrollBar(BarState.Auto)
+        Button($r('app.string.terminal_keys_reset'), { type: ButtonType.Capsule })
+          .height(38)
+          .fontSize(13)
+          .fontColor($r('app.color.text_primary'))
+          .backgroundColor($r('app.color.background'))
+          .onClick(() => {
+            this.store.resetKeyLayout();
+          })
+        Button($r('app.string.home_cancel'), { type: ButtonType.Capsule })
+          .height(40)
+          .fontSize(14)
+          .fontColor($r('app.color.on_accent'))
+          .backgroundColor($r('app.color.accent'))
+          .onClick(() => {
+            this.keysOpen = false;
+          })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 18, bottom: 20 })
+      .backgroundColor($r('app.color.surface'))
+      .borderRadius({ topLeft: 16, topRight: 16 })
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .height('100%')
   }
 
   private async sendKey(seq: string): Promise<void> {
@@ -747,6 +919,12 @@ export struct TerminalView {
           this.pickerOpen = false;
           this.openTextSheet();
         })
+        if (!this.store.readOnly) {
+          this.pickerRow($r('app.string.terminal_keys_settings'), false, (): void => {
+            this.pickerOpen = false;
+            this.keysOpen = true;
+          })
+        }
         this.pickerRow($r('app.string.home_cancel'), false, (): void => {
           this.pickerOpen = false;
         })
@@ -996,24 +1174,22 @@ export struct TerminalView {
   inputBars() {
     Scroll() {
       Row({ space: 6 }) {
-        Button($r('app.string.terminal_clip_paste'))
-          .fontSize(13)
-          .height(34)
-          .fontColor($r('app.color.text_primary'))
-          .backgroundColor($r('app.color.background'))
-          .onClick(() => {
-            this.pasteClipboard();
-          })
-        ForEach(KEYS, (k: KeyDef) => {
-          Button(k.label)
-            .fontSize(13)
-            .height(34)
-            .fontColor($r('app.color.text_primary'))
-            .backgroundColor($r('app.color.background'))
-            .onClick(() => {
-              this.sendKey(k.seq);
-            })
-        }, (k: KeyDef): string => k.label)
+        ForEach(shownKeys(this.store.keyLayout), (k: KeyDef) => {
+          if (k.id === 'paste') {
+            this.pasteKey()
+          } else if (isModifier(k.id)) {
+            this.modifierKey(k)
+          } else {
+            Button(k.label)
+              .fontSize(13)
+              .height(34)
+              .fontColor($r('app.color.text_primary'))
+              .backgroundColor($r('app.color.background'))
+              .onClick(() => {
+                this.tapKey(k);
+              })
+          }
+        }, (k: KeyDef): string => k.id)
       }
       .padding({ left: 8, right: 8, top: 6, bottom: 6 })
     }
@@ -1280,6 +1456,9 @@ export struct TerminalView {
         if (this.textOpen) {
           this.textOverlay()
         }
+        if (this.keysOpen) {
+          this.keysOverlay()
+        }
       }
       .width('100%')
       .height('100%')
@@ -1288,6 +1467,10 @@ export struct TerminalView {
     .title(this.store.openedTitle)
     .onBackPressed((): boolean => {
       // Back from a Mac surface's card returns to the terminal that was being watched.
+      if (this.keysOpen) {
+        this.keysOpen = false;
+        return true;
+      }
       if (this.showingMacSurface()) {
         this.store.openedMacSurfaceId = '';
         return true;

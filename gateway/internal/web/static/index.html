@@ -118,7 +118,17 @@
       <div id="term-sheet-list" class="sheet-list"></div>
       <button id="term-new" class="btn sheet-btn">＋ 新建终端</button>
       <button id="term-text" class="btn sheet-btn">以文本查看</button>
+      <button id="term-keys" class="btn sheet-btn">键位设置</button>
       <button id="term-sheet-cancel" class="btn sheet-btn">取消</button>
+    </div>
+  </div>
+  <div id="keys-sheet" class="overlay hidden">
+    <div class="sheet sheet-keys" role="dialog" aria-labelledby="keys-title">
+      <div id="keys-title" class="sheet-title">键位栏</div>
+      <p class="keys-hint">打开的键显示在终端上方的键位栏里；用箭头调整顺序。</p>
+      <div id="keys-list" class="keys-list"></div>
+      <button id="keys-reset" class="btn sheet-btn">恢复默认</button>
+      <button id="keys-close" class="btn sheet-btn primary">完成</button>
     </div>
   </div>
   <div id="text-dialog" class="overlay hidden">

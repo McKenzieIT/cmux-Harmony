@@ -15,7 +15,8 @@
     phone: 'cmuxHarmony.phoneWidth',
     readOnly: 'cmuxHarmony.readOnly',
     collapsed: 'cmuxHarmony.collapsedGroups',
-    altNotice: 'cmuxHarmony.altNoticeDismissed'
+    altNotice: 'cmuxHarmony.altNoticeDismissed',
+    keyLayout: 'cmuxHarmony.keyLayout'
   };
   const WS_IDLE_MS = 10000;
   const FEED_POLL_MS = 1500;
@@ -34,20 +35,25 @@
   const HOUR = 60 * MINUTE;
   const DAY = 24 * HOUR;
 
-  // Soft keyboards cannot produce these, so they live on a key bar.
-  // Most used first: they are the ones visible without scrolling on a phone.
-  const KEYS = [
-    { label: '↑', seq: '\u001b[A' },
-    { label: '↓', seq: '\u001b[B' },
-    { label: '←', seq: '\u001b[D' },
-    { label: '→', seq: '\u001b[C' },
-    { label: '⌫', seq: '\u007f' },
-    { label: 'Enter', seq: '\r' },
-    { label: 'Esc', seq: '\u001b' },
-    { label: 'Ctrl-C', seq: '\u0003' },
-    { label: 'Tab', seq: '\t' },
-    { label: 'Del', seq: '\u001b[3~' },
-  ];
+  /** The key bar's sticky modifiers (⌃ ⌥ ⌘ ⇧), as in the native app and the official client. */
+  const modifiers = new P.ModifierState();
+
+  /** The bar's keys in the user's order, shown or hidden; an empty list is the default bar. */
+  function loadKeyLayout() {
+    try {
+      const raw = lsGet(LS.keyLayout);
+      if (raw !== null) {
+        return P.resolveKeyLayout(JSON.parse(raw));
+      }
+    } catch (e) {
+      // An unreadable layout falls back to the default bar.
+    }
+    return P.defaultKeyLayout();
+  }
+
+  function saveKeyLayout(layout) {
+    lsSet(LS.keyLayout, JSON.stringify(layout));
+  }
 
   const TEXT = {
     connecting: '连接中…',
@@ -105,6 +111,19 @@
     openOnMac: '在 Mac 上打开',
     backToTerminal: '返回终端',
     openedOnMac: '已在 Mac 上打开',
+    pasteKey: '粘贴',
+    clipEmpty: '剪贴板没有文本',
+    keysSettings: '键位设置',
+    keysTitle: '键位栏',
+    keysHint: '打开的键显示在终端上方的键位栏里；用箭头调整顺序。',
+    keysReset: '恢复默认',
+    keyNames: {
+      control: 'Control', alternate: 'Option（Alt）', command: 'Command', shift: 'Shift', paste: '粘贴',
+      tab: 'Tab', escape: 'Esc', return: '回车', ctrlC: 'Ctrl-C（中断）', ctrlD: 'Ctrl-D（结束输入）',
+      ctrlL: '清屏（Ctrl-L）', up: '上', down: '下', left: '左', right: '右', home: 'Home', end: 'End',
+      pageUp: 'PgUp', pageDown: 'PgDn', ctrlZ: 'Ctrl-Z（挂起）', tilde: '波浪号 ~', pipe: '竖线 |',
+      dollar: '美元符 $', slash: '斜杠 /', at: '艾特 @', del: 'Delete'
+    },
     kinds: { permissionRequest: '权限请求', question: '提问', exitPlan: '退出计划模式' },
     modes: {
       once: '允许一次', always: '始终允许', all: '全部允许', deny: '拒绝',
@@ -227,6 +246,7 @@
     readOnly: lsGet(LS.readOnly) === '1',
     // "Don't show again" for the full-screen-app notice, as the official app keeps it.
     altNoticeDismissed: lsGet(LS.altNotice) === '1',
+    keyLayout: loadKeyLayout(),
     clientId: P.clientId({ getItem: lsGet, setItem: lsSet }),
     /** feed item id -> one draft per question: { optionIds, customText }, like the native card */
     drafts: new Map(),
@@ -1209,8 +1229,10 @@
       });
       list.appendChild(row);
     }
-    // A split changes the Mac, so a read-only pairing does not offer it.
+    // A split changes the Mac, so a read-only pairing does not offer it; and
+    // with no key bar to set, the key settings stay out of its menu too.
     $('term-new').classList.toggle('hidden', state.readOnly);
+    $('term-keys').classList.toggle('hidden', state.readOnly);
   }
 
   /** What a Mac surface is called on the phone; kinds the Mac may add fall back to "Mac surface". */
@@ -1627,6 +1649,21 @@
       return;
     }
     input.value = '';
+    // A single character takes the armed modifier along, as a key would:
+    // Alt+b is ESC b, ⌘a goes to the start of the line. Longer text is a
+    // paste and spends the modifier untouched.
+    if (text.length === 1 && modifiers.current !== '') {
+      const key = P.encodeKey(modifiers.current, text);
+      modifiers.consume();
+      renderKeyBar();
+      if (key !== '') {
+        await sendKey(key);
+        return;
+      }
+    } else if (modifiers.current !== '') {
+      modifiers.consume();
+      renderKeyBar();
+    }
     const res = await conn.request('mobile.terminal.paste', {
       surface_id: state.opened.surfaceId,
       text: text,
@@ -1637,6 +1674,71 @@
     } else {
       toast(P.describeError(res));
     }
+  }
+
+  /** The key bar's settings sheet: which keys show, in what order. Changes apply at once. */
+  function openKeysSheet() {
+    renderKeysSheet();
+    $('keys-sheet').classList.remove('hidden');
+  }
+
+  function closeKeysSheet() {
+    $('keys-sheet').classList.add('hidden');
+  }
+
+  function renderKeysSheet() {
+    const list = $('keys-list');
+    list.textContent = '';
+    state.keyLayout.forEach((e, i) => {
+      const row = el('div', 'key-row');
+      row.dataset.key = e.id;
+      const name = el('span', 'key-name', TEXT.keyNames[e.id] || e.id);
+      name.classList.toggle('off', !e.shown);
+      row.appendChild(name);
+      const left = el('button', 'key-move', '‹');
+      left.type = 'button';
+      left.dataset.move = '-1';
+      left.disabled = i === 0;
+      const right = el('button', 'key-move', '›');
+      right.type = 'button';
+      right.dataset.move = '1';
+      right.disabled = i === state.keyLayout.length - 1;
+      const toggle = el('label', 'switch key-switch');
+      const box = el('input');
+      box.type = 'checkbox';
+      box.checked = e.shown;
+      toggle.appendChild(box);
+      toggle.appendChild(el('span'));
+      row.appendChild(left);
+      row.appendChild(right);
+      row.appendChild(toggle);
+      list.appendChild(row);
+    });
+  }
+
+  /** A tap on the bar: a modifier is armed rather than sent; paste reads the clipboard; the rest goes out. */
+  function tapKey(k) {
+    if (P.isModifier(k.id)) {
+      modifiers.tap(k.id, Date.now());
+      renderKeyBar();
+      return;
+    }
+    if (k.id === 'paste') {
+      modifiers.clear();
+      renderKeyBar();
+      pasteClipboard();
+      return;
+    }
+    const mod = modifiers.current;
+    if (mod !== '') {
+      const encoded = P.encodeKey(mod, k.seq);
+      modifiers.consume();
+      renderKeyBar();
+      // The combination has no encoding: the plain key goes instead.
+      sendKey(encoded === '' ? k.seq : encoded);
+      return;
+    }
+    sendKey(k.seq);
   }
 
   async function sendKey(seq) {
@@ -1959,15 +2061,57 @@
     }
   };
 
-  function buildKeyBar() {
+  /**
+   * Draws the key bar from the layout. Called again whenever the armed
+   * modifier changes, so the modifier keys light up and go dark.
+   */
+  function renderKeyBar() {
     const bar = $('keybar');
-    for (const k of KEYS) {
-      const b = el('button', 'btn', k.label);
+    bar.textContent = '';
+    for (const k of P.shownKeys(state.keyLayout)) {
+      const b = el('button', 'key' + (P.isModifier(k.id) ? ' mod' : '') + (k.id === 'paste' ? ' paste' : ''));
       b.type = 'button';
-      b.addEventListener('click', () => {
-        sendKey(k.seq);
-      });
+      b.dataset.key = k.id;
+      if (P.isModifier(k.id)) {
+        // Armed is a light tint; sticky (it stays on across keys) is a full fill.
+        if (modifiers.current === k.id) {
+          b.classList.add(modifiers.isSticky() ? 'sticky' : 'armed');
+        }
+        b.title = TEXT.keyNames[k.id] || k.label;
+      }
+      b.textContent = k.id === 'paste' ? TEXT.pasteKey : k.label;
+      b.addEventListener('click', () => tapKey(k));
       bar.appendChild(b);
+    }
+  }
+
+  /** The paste key: the clipboard's text goes into the terminal as a paste, without a return. */
+  async function pasteClipboard() {
+    if (state.opened.surfaceId === '') {
+      return;
+    }
+    let text = '';
+    try {
+      if (navigator.clipboard && navigator.clipboard.readText) {
+        text = await navigator.clipboard.readText();
+      }
+    } catch (e) {
+      // The page was not allowed to read the clipboard: fall through to the toast.
+      text = '';
+    }
+    if (text === '') {
+      toast(TEXT.clipEmpty);
+      return;
+    }
+    const res = await conn.request('mobile.terminal.paste', {
+      surface_id: state.opened.surfaceId,
+      text: text,
+      submit_key: 'none'
+    });
+    if (res.ok) {
+      term.poller.kick();
+    } else {
+      toast(P.describeError(res));
     }
   }
 
@@ -2165,6 +2309,44 @@
       closeTermSheet();
       await openTextDialog();
     });
+    $('term-keys').addEventListener('click', () => {
+      closeTermSheet();
+      openKeysSheet();
+    });
+    // The key settings: every key on a row with arrows and a switch.
+    $('keys-list').addEventListener('click', (ev) => {
+      const row = ev.target.closest('[data-key]');
+      if (row === null) {
+        return;
+      }
+      const id = row.dataset.key;
+      const layout = state.keyLayout;
+      const at = layout.findIndex((e) => e.id === id);
+      if (at < 0) {
+        return;
+      }
+      if (ev.target.closest('[data-move]')) {
+        const to = at + Number(ev.target.closest('[data-move]').dataset.move);
+        if (to >= 0 && to < layout.length) {
+          const moved = layout[at];
+          layout[at] = layout[to];
+          layout[to] = moved;
+        }
+      } else {
+        layout[at] = { id: id, shown: !layout[at].shown };
+      }
+      state.keyLayout = P.resolveKeyLayout(layout);
+      saveKeyLayout(state.keyLayout);
+      renderKeyBar();
+      renderKeysSheet();
+    });
+    $('keys-reset').addEventListener('click', () => {
+      state.keyLayout = P.defaultKeyLayout();
+      saveKeyLayout(state.keyLayout);
+      renderKeyBar();
+      renderKeysSheet();
+    });
+    $('keys-close').addEventListener('click', closeKeysSheet);
     $('text-copy').addEventListener('click', copyAllText);
     $('text-done').addEventListener('click', () => {
       $('text-dialog').classList.add('hidden');
@@ -2214,7 +2396,7 @@
   }
 
   function init() {
-    buildKeyBar();
+    renderKeyBar();
     wire();
     $('fit-toggle').checked = state.fitWidth;
     $('phone-toggle').checked = state.phoneWidth;

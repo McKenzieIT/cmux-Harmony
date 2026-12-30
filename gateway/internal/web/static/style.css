@@ -589,13 +589,34 @@ input {
   display: none;
 }
 
-.keybar .btn {
+.keybar .btn,
+.keybar .key {
   flex: none;
   height: 34px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   font-size: 13px;
   color: var(--text);
   background: var(--background);
-  border-color: transparent;
+}
+
+/* The modifiers (⌃ ⌥ ⌘ ⇧): a little wider, and lit while armed; sticky fills. */
+.keybar .key.mod {
+  min-width: 44px;
+  font-size: 15px;
+}
+
+.keybar .key.mod.armed {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.keybar .key.mod.sticky,
+.keybar .key.mod.sticky:active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
 }
 
 .inputrow {
@@ -983,4 +1004,61 @@ input {
   .overlay {
     background: rgba(20, 22, 26, 0.35);
   }
+}
+
+/* ---------- key bar settings ---------- */
+
+.sheet-keys {
+  max-height: 85vh;
+}
+
+.keys-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.keys-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.key-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+}
+
+.key-row .key-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.key-row .key-name.off {
+  color: var(--text-2);
+}
+
+.key-row .key-move {
+  flex: none;
+  width: 36px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: var(--background);
+  color: var(--text);
+  font-size: 18px;
+}
+
+.key-row .key-switch {
+  flex: none;
+  margin: 0;
 }

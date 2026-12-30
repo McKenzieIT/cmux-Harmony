@@ -562,3 +562,94 @@ test('clientId is stable per browser and survives storage being blocked', () => 
   const blocked = { getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('blocked'); } };
   assert.equal(P.clientId(blocked), 'web-anonymous');
 });
+
+test('the key bar arms a modifier for one key and makes it sticky on a double tap', () => {
+  // The same state machine as the native app's ModifierState, and as the
+  // official client's TerminalInputModifierState.
+  const state = new P.ModifierState();
+  assert.equal(state.current, '');
+  state.tap('control', 1000);
+  assert.equal(state.current, 'control');
+  assert.equal(state.isSticky(), false);
+  state.consume();
+  assert.equal(state.current, '');
+
+  state.tap('alternate', 5000);
+  state.tap('alternate', 5000 + P.STICKY_INTERVAL_MS - 1);
+  assert.equal(state.isSticky(), true);
+  state.consume();
+  assert.equal(state.current, 'alternate');
+  state.tap('alternate', 9000);
+  assert.equal(state.current, '');
+
+  // Just outside the window: off again, not sticky.
+  state.tap('shift', 20000);
+  state.tap('shift', 20000 + P.STICKY_INTERVAL_MS);
+  assert.equal(state.current, '');
+
+  // Only one modifier at a time; a tap on another replaces it.
+  state.tap('control', 30000);
+  state.tap('command', 30010);
+  assert.equal(state.current, 'command');
+  assert.equal(state.isSticky(), false);
+});
+
+test('the key bar encodes control, alt and command keys as the official client does', () => {
+  assert.equal(P.encodeKey('control', 'c'), '\u0003');
+  assert.equal(P.encodeKey('control', 'A'), '\u0001');
+  assert.equal(P.encodeKey('control', ' '), '\u0000');
+  assert.equal(P.encodeKey('control', '?'), '\u007f');
+  assert.equal(P.encodeKey('control', '/'), '\u001f');
+  assert.equal(P.encodeKey('alternate', 'b'), '\u001bb');
+  assert.equal(P.encodeKey('alternate', '\u001b[D'), '\u001bb');
+  assert.equal(P.encodeKey('alternate', '\u001b[C'), '\u001bf');
+  assert.equal(P.encodeKey('alternate', '\u007f'), '\u001b\u007f');
+  assert.equal(P.encodeKey('command', 'a'), '\u0001');
+  assert.equal(P.encodeKey('command', 'e'), '\u0005');
+  assert.equal(P.encodeKey('command', 'k'), '\u000b');
+  assert.equal(P.encodeKey('command', 'u'), '\u0015');
+  assert.equal(P.encodeKey('command', 'w'), '\u0017');
+  assert.equal(P.encodeKey('command', 'x'), '');
+  assert.equal(P.encodeKey('shift', '\t'), '\u001b[Z');
+  assert.equal(P.encodeKey('shift', 'a'), 'a');
+  assert.equal(P.encodeKey('', '\u001b[A'), '\u001b[A');
+  // Every key's bytes, as in cmux v0.65.2.2 TerminalInputAccessoryAction.output.
+  const byId = Object.fromEntries(P.KEY_DEFS.map((k) => [k.id, k.seq]));
+  assert.equal(byId.home, '\u001b[H');
+  assert.equal(byId.end, '\u001b[F');
+  assert.equal(byId.pageUp, '\u001b[5~');
+  assert.equal(byId.pageDown, '\u001b[6~');
+  assert.equal(byId.ctrlD, '\u0004');
+  assert.equal(byId.ctrlZ, '\u001a');
+  assert.equal(byId.ctrlL, '\u000c');
+  assert.equal(byId.control, '');
+  assert.equal(byId.paste, '');
+});
+
+test('the key bar keeps the saved order and shown flags and adds new keys at the end', () => {
+  const fresh = P.resolveKeyLayout([]);
+  assert.equal(fresh.length, P.KEY_DEFS.length);
+  assert.equal(P.shownKeys(fresh)[0].id, 'control');
+  assert.equal(P.shownKeys(fresh)[5].id, 'tab');
+  const saved = [
+    { id: 'up', shown: true }, { id: 'down', shown: true }, { id: 'left', shown: true },
+    { id: 'right', shown: false }, { id: 'bogus', shown: true }, { id: 'up', shown: false },
+    { id: 'tab', shown: false }
+  ];
+  const whole = P.resolveKeyLayout(saved);
+  assert.equal(whole[0].id, 'up');
+  assert.equal(whole[3].id, 'right');
+  assert.equal(whole[3].shown, false);
+  assert.equal(whole[4].id, 'tab');
+  assert.equal(whole.length, P.KEY_DEFS.length);
+  const onBar = P.shownKeys(whole).map((k) => k.id);
+  assert.equal(onBar[0], 'up');
+  assert.equal(onBar.indexOf('right'), -1);
+  assert.equal(onBar.indexOf('tab'), -1);
+  assert.equal(onBar.indexOf('bogus'), -1);
+  // defaultKeyLayout is whole: resolving it again changes nothing.
+  assert.deepEqual(P.resolveKeyLayout(P.defaultKeyLayout()), P.defaultKeyLayout());
+  // A key the default bar leaves out is in the layout, hidden, so settings can offer it.
+  const del = P.resolveKeyLayout([]).find((e) => e.id === 'del');
+  assert.equal(del.shown, false);
+});

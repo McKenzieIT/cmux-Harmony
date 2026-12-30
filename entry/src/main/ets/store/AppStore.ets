@@ -7,6 +7,7 @@ import { PairingInfo } from '../core/pairing/PairingLink';
 import { PairingStore } from '../core/pairing/PairingStore';
 import { PeriodicPoller } from '../core/Poller';
 import { DEFAULT_FIT, DEFAULT_FONT, DEFAULT_PHONE, DisplaySettings, DisplayStore } from '../core/terminal/DisplayStore';
+import { KeyLayoutEntry, resolveLayout } from '../core/terminal/KeyBar';
 import {
   CmuxEvent,
   decodeFeedList,
@@ -92,6 +93,12 @@ export class AppStore {
   @Trace phoneWidth: boolean = DEFAULT_PHONE;
   /** "Don't show again" for the full-screen-app notice, as the official app keeps it. */
   @Trace altNoticeDismissed: boolean = false;
+  /**
+   * The key bar as this phone keeps it: every key in the user's order, each
+   * shown or hidden. Empty means the default bar. Kept apart from the
+   * definitions so an update can add keys without touching the saved layout.
+   */
+  @Trace keyLayout: KeyLayoutEntry[] = [];
 
   private conn: CmuxConnection = new CmuxConnection();
   private api: CmuxApi = new CmuxApi(this.conn);
@@ -188,6 +195,9 @@ export class AppStore {
     this.fitWidth = display.fitWidth;
     this.phoneWidth = display.phoneWidth;
     this.altNoticeDismissed = display.altNoticeDismissed;
+    // An empty saved layout means the default bar; whatever was saved is made
+    // whole (keys added since follow at the end), so the settings page lists them.
+    this.keyLayout = resolveLayout(display.keyLayout);
     this.collapsed = GroupCollapseStore.load(context);
     const saved = await PairingStore.load(context);
     this.pairing = saved;
@@ -257,9 +267,41 @@ export class AppStore {
       fontSize: this.fontSize,
       fitWidth: this.fitWidth,
       phoneWidth: this.phoneWidth,
-      altNoticeDismissed: this.altNoticeDismissed
+      altNoticeDismissed: this.altNoticeDismissed,
+      keyLayout: this.keyLayout
     };
     await DisplayStore.save(this.context, settings);
+  }
+
+  /** Shows or hides one key of the bar; a hidden key keeps its place in the order. */
+  setKeyShown(id: string, shown: boolean): void {
+    const next: KeyLayoutEntry[] = [];
+    for (const e of this.keyLayout) {
+      next.push({ id: e.id, shown: e.id === id ? shown : e.shown });
+    }
+    this.keyLayout = resolveLayout(next);
+    this.persistDisplay();
+  }
+
+  /** Moves a key one place towards the start (towards -1) or the end (+1) of the bar. */
+  moveKey(id: string, delta: number): void {
+    const layout = this.keyLayout.slice();
+    const at = layout.findIndex((e: KeyLayoutEntry): boolean => e.id === id);
+    const to = at + delta;
+    if (at < 0 || to < 0 || to >= layout.length) {
+      return;
+    }
+    const moved = layout[at];
+    layout[at] = layout[to];
+    layout[to] = moved;
+    this.keyLayout = layout;
+    this.persistDisplay();
+  }
+
+  /** Puts the bar back to the default keys in the default order. */
+  resetKeyLayout(): void {
+    this.keyLayout = resolveLayout([]);
+    this.persistDisplay();
   }
 
   async unpair(context: common.Context): Promise<void> {
