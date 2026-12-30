@@ -513,7 +513,11 @@ export struct TerminalView {
   private async pasteClipboard(): Promise<void> {
     let text = '';
     try {
-      text = pasteboard.getSystemPasteboard().getDataSync().getPrimaryText();
+      // With nothing on the pasteboard getPrimaryText() answers undefined rather
+      // than "" (the native side logs "Get GetPrimaryText failed"), so the value
+      // is checked for being a string, not only for being empty.
+      const primary = pasteboard.getSystemPasteboard().getDataSync().getPrimaryText();
+      text = typeof primary === 'string' ? primary : '';
     } catch (e) {
       text = '';
     }
