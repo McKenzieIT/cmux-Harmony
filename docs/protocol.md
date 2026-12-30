@@ -45,7 +45,12 @@
 要点：
 - **`terminals[]` 里终端的 id 字段叫 `id`**，它就是 `mobile.terminal.replay` 的 `surface_id`；`surfaces[]` 才叫 `surface_id`，且带 `kind`（`terminal`、`browser`…）。每个工作区恰有一个 `is_focused: true` 的终端，App 打开工作区时优先打开它。
 - `preview` 是最近一条通知的一行摘要，**没有活动时为 `null`**；`last_activity_at` 是浮点秒（最近通知时间，没有则取创建时间）。
-- `groups[]`：`{id, name, is_collapsed, is_pinned, is_empty, member_workspace_ids, anchor_workspace_id, …}`；解码器读取了它，界面尚未按分组显示。
+- **`groups[]`**（v0.65.2.2 源码 `Sources/TerminalController+MobileWorkspaceList.swift:36-184, 482-527`；2026-12-29 真实 Mac 上的形状与之吻合）：`{id, name, is_collapsed, is_pinned, icon_symbol, is_empty, anchor_workspace_id, member_workspace_ids, anchor_workspace_provenance, anchor_workspace_is_generated}`，可选 `external_id` + `idempotency_key`；mobile 版没有 `custom_color`。要点：
+  - `is_collapsed` = Mac 侧栏的折叠状态。客户端只把它当**本机折叠**的初值（第一次见到该分组时），之后本机说了算，**不回写**。
+  - `anchor_workspace_id` 是分组头所代表的**锚点工作区**；**空分组（`is_empty: true`）时是占位 id，等于分组 id，不能当工作区 id 用**。
+  - `member_workspace_ids` 按 `tabs`（即侧栏顺序）列出成员，含锚点与 pinned 成员；锚点不保证在首位。
+  - `groups[]` 的顺序 = 侧栏顺序（同步为各组锚点在 `tabs` 中的位置），置顶的组在前；`workspaces[]` 的顺序 = `tabManager.tabs`：组员连续成段、锚点在前、pinned 顶层行（组锚点 + 未分组工作区）在 unpinned 之上。成员的 pin 跟组走，但载荷里的 `is_pinned` 是工作区**自身**的原始标志。多窗口时两者按窗口顺序拍平一致；带 `workspace_id` / `terminal_id` 的定向查询不带 `groups`。
+  - 两端解码器读取除 `icon_symbol`、`external_id`、`idempotency_key` 外的全部字段，并据此按分组显示列表（规则见 [architecture.md「工作区列表」](architecture.md#工作区列表)）；`tools/live-probe.js` 检查锚点与成员都能在工作区列表里找到、空分组的锚点只是占位。
 - `is_ready: false` 的终端没有活动 surface，replay 会返回没有 `render_grid` 的结果（见下）。
 
 ### `mobile.terminal.replay`
@@ -105,6 +110,14 @@
 
 `workspace_id` 也可以传 `kind:N` 形式的 ref；`*_ref` 就是这种字符串（如 `workspace:3`、`window:1`）。`workspace.select` 的返回与 `close` 同形。找不到工作区 → `not_found`。
 
+### `workspace.group.*`（本地接口有，本项目尚未使用）
+
+分组管理在本地接口上是一组细粒度动词——coordinator `handleWorkspaceGroup` 的真实分发（v0.65.2.2，`Packages/macOS/CmuxControlSocket/.../ControlCommandCoordinator+WorkspaceGroup.swift:15-49`、`Removal.swift:5-107`）：
+
+`workspace.group.list / create / rename / collapse / expand / pin / unpin / ungroup / delete / add / remove / set_anchor / new_workspace / set_color / set_icon / move / focus`
+
+只有 `delete` 的可选参数 `close_workspaces`（会关掉成员工作区）核实过；其余方法的参数形状尚未逐项核对。**官方 iOS 版用的聚合动词 `workspace.group.action` 在本地 socket 上不存在**（`method_not_found`），`workspace.move` 也不存在；`workspace.action` 的合法动作里没有分组动作；裸 `workspace.list` 不带 `groups`（`Sources/TerminalController.swift:15571-15576, 3676`）。未核实：经远程 relay 改写路径是否有额外别名。客户端的分组管理（重命名 / pin / 解组 / 删除 / 加减成员 / 移动 / 组内新建 / 改锚点 / collapse·expand）不在当前范围内，真实 Mac 的连接测试之后另起。
+
 来源：cmux v0.65.2.2 的 `Sources/TerminalController+WorkspaceCreate.swift`、`ControlCommandCoordinator+Workspace*.swift`、`TerminalController.swift` 的 v2 feed/input 处理函数，以及 `scripts/stress-cli-socket-api.py`（2026-12-29 第二次逐项核对，结果在仓库的 `research/write-method-shapes` 分支）。
 
 ### `feed.list`
@@ -137,7 +150,7 @@
 
 ## 4. 可用但尚未使用
 
-`workspace.move_to_window / reorder`、`workspace.action` 的其余动作（`set_description`、`set_color`、`move_up`…）、`workspace.todo.*`、`workspace.status.*`、`notification.list / mark_read / dismiss`、`mobile.terminal.scroll / viewport / mouse`。这些对应路线图里的阶段 4。
+`workspace.move_to_window / reorder`、`workspace.action` 的其余动作（`set_description`、`set_color`、`move_up`…）、`workspace.group.*`（见上）、`workspace.todo.*`、`workspace.status.*`、`notification.list / mark_read / dismiss`、`mobile.terminal.scroll / viewport / mouse`。这些对应路线图里的阶段 4。
 
 ## 5. 版本与错误码
 

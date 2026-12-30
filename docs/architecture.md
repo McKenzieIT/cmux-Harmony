@@ -59,27 +59,28 @@ gateway/internal/web/static
 └── app.js       界面与交互：连接与重连、各页面、画布绘制、输入
 ```
 
-`proto.js` 的单元测试在 `js_tests/`，`go test` 会在装有 Node 的机器上自动运行它们。可以用 `go test -count=1 -tags manual -run TestManualServe ./internal/relay` 起一个带演示数据的网关（模拟 cmux、每秒变化的终端画面、一个 153×52 的中文长行终端、一个周期性"未就绪"的终端、待审批项；`-count=1` 不能省，否则 Go 会复用缓存的结果而不启动），在浏览器里手动验证。模拟器要用宿主机的局域网 IP 连接：`CMUX_DEMO_LISTEN=0.0.0.0:9477`。
+`proto.js` 的单元测试在 `js_tests/`，`go test` 会在装有 Node 的机器上自动运行它们。可以用 `go test -count=1 -tags manual -run TestManualServe ./internal/relay` 起一个带演示数据的网关（模拟 cmux、每秒变化的终端画面、一个 153×52 的中文长行终端、一个周期性"未就绪"的终端、待审批项、11 个工作区分成 3 个分组外加一个空分组——置顶的组、与组同名的锚点和一个同名的成员、折叠的组、一个置顶的未分组工作区；`-count=1` 不能省，否则 Go 会复用缓存的结果而不启动），在浏览器里手动验证。模拟器要用宿主机的局域网 IP 连接：`CMUX_DEMO_LISTEN=0.0.0.0:9477`。
 
 ## App 的分层
 
 ```
 entry/src/main/ets
 ├── common/     日志、JSON 读取助手、资源字符串、运行时入口
-├── model/      cmux 数据的类型与解码器（CmuxProtocol.ets）
+├── model/      cmux 数据的类型与解码器（CmuxProtocol.ets）；工作区列表的分段投影（WorkspaceSections.ets）
 ├── core/
 │   ├── cmux/        CmuxConnection（WebSocket、请求复用、重连）、CmuxApi（方法封装）
 │   ├── pairing/     配对链接解析、令牌与地址存储
 │   ├── terminal/    CharWidth（字符占几格）、Cluster（字符分组定位）、GridModel（网格状态）、DisplayStore（字号等显示设置）
+│   ├── GroupCollapseStore.ets   分组的本机折叠表（Preferences）
 │   └── Poller.ets   自适应间隔的轮询器
 ├── store/      AppStore：唯一的状态中心（@ObservedV2）
-├── component/  工作区行、审批卡片
+├── component/  工作区行、分组头、审批卡片
 └── view/       配对页、工作区列表、终端页、审批页
 ```
 
 - **界面**：ArkUI，状态管理 V2（`@ObservedV2` / `@Trace` / `@ComponentV2` / `@Local` / `@Param` / `@Event`），`Navigation` + `NavPathStack` 路由。
 - **配对**：扫码（Scan Kit 系统扫码界面）得到 `cmux-harmony://pair?...` 链接，或手动输入。地址存 Preferences，令牌存 Asset Store（系统加密）。同一个链接也可以直接打开 App（`module.json5` 里注册了 `cmux-harmony` scheme）。
-- **纯逻辑与系统库分离**：`Json`、`CmuxProtocol`、`CharWidth`、`Cluster`、`GridModel`、`PairingLink`、`Poller` 不 import 任何 `@kit.*`，所以能用 hypium 本地单元测试覆盖（`entry/src/test`）。
+- **纯逻辑与系统库分离**：`Json`、`CmuxProtocol`、`WorkspaceSections`、`CharWidth`、`Cluster`、`GridModel`、`PairingLink`、`Poller` 不 import 任何 `@kit.*`，所以能用 hypium 本地单元测试覆盖（`entry/src/test`）。
 
 ## 刷新策略
 
@@ -98,6 +99,20 @@ cmux 的本地接口不推送终端内容，也不推送新的待审批项，所
 "画面没变"靠比较内容：真实 cmux 的 `render_revision` 每次抓取都加一（它是抓取计数器，不是内容版本），所以 `GridModel` 用帧内容的签名（尺寸、光标、样式、全部 span）判断 `Unchanged`，轮询才会按设计放慢。
 
 终端暂时没有活动 surface 时（`terminals[].is_ready: false`，例如工作区正在恢复），replay 返回 `ok` 但没有 `render_grid`；终端页显示"尚未就绪"并在 1.5 s 后重试，不当错误处理。
+
+## 工作区列表
+
+列表照 Mac 侧栏分组显示：
+
+- 每个**分组**一个**分组头**，代表该分组的**锚点工作区**。锚点不单独成行——分组头就是它那一行：点组名打开锚点的终端（没有终端时与行一样提示），点箭头折叠。
+- 其余成员行缩进在分组头下。**未分组工作区**没有分组头，按 Mac 侧栏的位置穿插在各分组之间。空分组（`is_empty: true`）不显示。
+- 顺序完全跟 Mac：分组、组内、未分组行都用 `mobile.workspace.list` 里 `workspaces[]` 的顺序，两端都不再本地重排"置顶优先"（Mac 侧栏本来就把置顶的组和置顶的未分组行放在前面）。组的 pin 标在分组头上，行上的"置顶"标签只给工作区自身的 `is_pinned`。
+- 分组头显示：折叠箭头、组名（锚点是 Mac 当前选中的工作区就加粗）、组的 pin、未读徽标（展开 = 锚点自己的，折叠 = 整组之和）、锚点的预览与时间。
+- 列表里出现同名的工作区（标题，没标题时按目录）时，这些行的标题下显示目录末段；分组头的组名也参与同名计数。
+
+**本机折叠。** 折叠是这台手机自己的状态：按分组 id 记（原生 App 存 Preferences，网页版存 localStorage），第一次见到某个分组时用 Mac 的 `is_collapsed` 当初值，之后本机说了算，**不回写 Mac**；只读配对下也能折叠；取消配对时清空。
+
+这些规则是纯函数 `projectWorkspaceSections(workspaces, groups, collapsed)`（`model/WorkspaceSections.ets`，`proto.js` 里有一份镜像）：输入解码后的列表和本机折叠表，输出要显示的行——分组头（带锚点工作区）或工作区行（带所属分组、是否显示目录）。两端的界面只负责把它画出来。单元测试覆盖锚点不在首位、空分组、未分组穿插、置顶、折叠、同名、`group_id` 指向不存在的分组等情况；`tools/run-native-tests.js --capture` 把同一批帧过两端的投影并比较。
 
 ## 只读配对
 
@@ -139,7 +154,7 @@ cmux 返回的是**已渲染的字符网格**（`row_spans`：放在行列位置
 
 ## 路线图
 
-"已验证"：网页版指在桌面 Chromium 浏览器里按手机尺寸、对着模拟 cmux 逐项操作过；原生 App 指在 HarmonyOS 7.0 模拟器上对着同一个模拟 cmux 逐项操作过（2026-12-29，含阶段 3 的工作区管理）。**真实 cmux**：2026-12-29 用只读探针从局域网连上 Mac 的网关，核对了两端解码器（工作区列表、分组、终端网格、审批、事件），真实数据上的四个问题已修；写操作（输入、审批回复、工作区管理）还没有对着真实 cmux 做过——需要用户同意在 Mac 上动工作区。
+"已验证"：网页版指在桌面 Chromium 浏览器里按手机尺寸、对着模拟 cmux 逐项操作过；原生 App 指在 HarmonyOS 7.0 模拟器上对着同一个模拟 cmux 逐项操作过（2026-12-29，含阶段 3 的工作区管理；分组显示的工作区列表 2026-12-30 也在模拟器上逐项验过：展开与折叠、杀掉重启后本机折叠保留、点组名打开锚点、只读下可折叠、深色模式）。**真实 cmux**：2026-12-29 用只读探针从局域网连上 Mac 的网关，核对了两端解码器（工作区列表、分组、终端网格、审批、事件），真实数据上的四个问题已修；写操作（输入、审批回复、工作区管理）还没有对着真实 cmux 做过——需要用户同意在 Mac 上动工作区。
 
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
@@ -159,7 +174,7 @@ cmux 返回的是**已渲染的字符网格**（`row_spans`：放在行列位置
 
 | 命令 | 做什么 |
 | --- | --- |
-| `scripts/ci.sh` | 网关测试、原生 App 编译、43 个单元测试、签名安装包 |
+| `scripts/ci.sh` | 网关测试、原生 App 编译、59 个单元测试、签名安装包 |
 | `scripts/ci.sh device` | 以上，再装到连着的手机上，启动、截图、抓日志 |
 | `scripts/ci.sh emulator` | 以上，在鸿蒙 7.0 模拟器上 |
 | `scripts/test.sh` | 只编译并跑单元测试 |
@@ -176,7 +191,7 @@ cmux 返回的是**已渲染的字符网格**（`row_spans`：放在行列位置
 - 软键盘默认把整个页面向上推，标题栏会压在终端上；用 `KeyboardAvoidMode.RESIZE`（从 `@kit.ArkUI` 导入的那个枚举）改成压缩布局，并在视口变矮时保持停在终端底部。
 - Button 默认左右各 16vp 内边距，36vp 宽的按钮放不下"A−"两个字符；工具栏一行放不下五个控件，要用可换行的 `Flex`。
 - 模拟器里的系统输入法第一次使用要先选模式（"基本模式"不收集个人数据）；`devecocli ui text` 遇到空格会被拆成多个参数，要用 `hdc shell uitest uiInput text` 直接输入；模拟器访问宿主机用宿主机的局域网 IP。
-- `ForEach` 的键值相同的行不会因数据源刷新而重渲染（V2 也是如此）：全量轮询拿到的新列表刷新了状态，行却停留在旧内容——置顶标签不出现、"几分钟前"冻结。键值要把行里展示的每个可变字段都编进去（`WorkspaceRow` 的键是 id 加上选中、置顶、未读、时间、标题、预览）。列表里嵌套的可点击元素（工作区行的 ⋯）靠"子组件手势优先"与整行点击区分，不用冒泡拦截。
+- `ForEach` 的键值相同的行不会因数据源刷新而重渲染（V2 也是如此）：全量轮询拿到的新列表刷新了状态，行却停留在旧内容——置顶标签不出现、"几分钟前"冻结。键值要把行里展示的每个可变字段都编进去（工作区行的键是 id 加上选中、置顶、未读、时间、标题、预览、目录提示；分组头的键是分组 id 加上折叠状态、徽标、pin 和锚点的选中、预览、时间——见 `HomeView.sectionKey`）。列表里嵌套的可点击元素（工作区行的 ⋯、分组头的箭头）靠"子组件手势优先"与整行点击区分，不用冒泡拦截。
 - 用 `devecocli run` 装机时，若同时连着真机和模拟器，要设 `CMUX_DEVICE` 指定设备，否则安装对象不明确。配对数据在卸载后清空；重新配对最省事的方式是带链接启动：`hdc shell "aa start -a EntryAbility -b com.mckenzie.cmuxharmony -U 'cmux-harmony://pair?v=1&p=<端口>&t=<令牌>&h=<宿主机IP>'"`（整条命令要加引号，否则 `&` 会被远端 shell 截断）。驱动界面用 `scripts/device.sh find <文字>`（`uitest dumpLayout`）拿控件的物理像素坐标，再 `scripts/device.sh tap x y`；别按截图比例猜（截图是缩放过的），点之前先 `find` 一次确认我们的页面在前台，免得点到别的 App 上。`swipe`、`key` 同理。
 - **真机不在本机局域网时**，用 USB 反向端口转发让手机访问本机的模拟 cmux：`hdc -t <序列号> rport tcp:9477 tcp:9477`（手机→主机方向；`fport` 是反过来的），配对链接里 `h=127.0.0.1`。
 - 终端页工具栏的开关：ArkUI 里只有 `Toggle` 自己响应点击，旁边的文字不响应。把整行做成点击目标、`Toggle` 设 `HitTestMode.None` 让点击穿透，标签和开关就都能点。
