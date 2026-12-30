@@ -198,6 +198,154 @@ test('decodeWorkspaceList still reads a host_status when one is sent', () => {
   assert.equal(r.hostStatus.macDisplayName, 'Studio');
 });
 
+test('decodeWorkspaceList reads every field of groups[] as a real cmux sends them', () => {
+  // Shapes checked against cmux v0.65.2.2 (TerminalController+MobileWorkspaceList.swift):
+  // an empty group's anchor id is a placeholder equal to the group id.
+  const r = P.decodeWorkspaceList(JSON.parse(`{"workspaces":[],"groups":[
+    {"id":"g1","name":"工作","is_collapsed":false,"is_pinned":true,"icon_symbol":"briefcase","is_empty":false,
+     "anchor_workspace_id":"w1","member_workspace_ids":["w1","w2"],
+     "anchor_workspace_provenance":"generated","anchor_workspace_is_generated":true},
+    {"id":"g2","name":"归档","is_collapsed":true,"is_pinned":false,"icon_symbol":null,"is_empty":true,
+     "anchor_workspace_id":"g2","member_workspace_ids":[],
+     "anchor_workspace_provenance":"unknown","anchor_workspace_is_generated":false}]}`));
+  assert.equal(r.groups.length, 2);
+  assert.deepEqual(r.groups[0], {
+    id: 'g1', name: '工作', isCollapsed: false, isPinned: true, isEmpty: false,
+    anchorWorkspaceId: 'w1', memberWorkspaceIds: ['w1', 'w2']
+  });
+  assert.deepEqual(r.groups[1], {
+    id: 'g2', name: '归档', isCollapsed: true, isPinned: false, isEmpty: true,
+    anchorWorkspaceId: 'g2', memberWorkspaceIds: []
+  });
+  assert.deepEqual(P.decodeWorkspaceList(null).groups, []);
+});
+
+// ---------------------------------------------------------------- grouped list
+
+function ws(id, title, extra) {
+  return Object.assign({
+    id: id, title: title, isSelected: false, isPinned: false, hasUnread: false, unreadCount: 0,
+    lastActivityAt: 0, preview: '', currentDirectory: '~/w/' + id, groupId: '', terminals: []
+  }, extra || {});
+}
+
+function grp(id, name, anchor, members, extra) {
+  return Object.assign({
+    id: id, name: name, isCollapsed: false, isPinned: false, isEmpty: false,
+    anchorWorkspaceId: anchor, memberWorkspaceIds: members
+  }, extra || {});
+}
+
+/** The lines of a projection at a glance: "[name+]" a header, "[name-]" collapsed, "id*" a row showing its directory. */
+function outline(sections) {
+  return sections.map((s) => s.kind === P.SECTION_GROUP
+    ? '[' + s.group.name + (s.collapsed ? '-' : '+') + ']'
+    : s.ws.id + (s.showDirectory ? '*' : ''));
+}
+
+const NONE = new Map();
+
+test('projectWorkspaceSections keeps the Mac order; the header is the anchor\'s line and stands at the first member', () => {
+  // The Mac lists a member before the anchor (member_workspace_ids does not
+  // promise the anchor first; the iOS client defends against it too). The
+  // anchor gets no row of its own, so the other members follow in Mac order.
+  const groups = [grp('g1', '工作', 'a1', ['m1', 'a1', 'm2'])];
+  const sections = P.projectWorkspaceSections([ws('m1', 'm1', { groupId: 'g1' }), ws('a1', 'a1', { groupId: 'g1' }), ws('m2', 'm2', { groupId: 'g1' })], groups, NONE);
+  assert.deepEqual(outline(sections), ['[工作+]', 'm1', 'm2']);
+  assert.equal(sections[0].ws.id, 'a1');
+  assert.equal(sections[0].group.name, '工作');
+  assert.equal(sections[1].group, null);
+  assert.equal(sections[1].ws.id, 'm1');
+  // The same group with the anchor first: same lines.
+  assert.deepEqual(outline(P.projectWorkspaceSections([ws('a1', 'a1', { groupId: 'g1' }), ws('m1', 'm1', { groupId: 'g1' }), ws('m2', 'm2', { groupId: 'g1' })], groups, NONE)), ['[工作+]', 'm1', 'm2']);
+});
+
+test('projectWorkspaceSections hides empty groups and never resolves their placeholder anchor', () => {
+  const groups = [grp('g-empty', '归档', 'g-empty', [], { isEmpty: true }), grp('g1', '工作', 'a1', ['a1'])];
+  // A workspace that claims the empty group is shown as an ungrouped row.
+  const sections = P.projectWorkspaceSections([ws('a1', 'a1', { groupId: 'g1' }), ws('x', 'x', { groupId: 'g-empty' })], groups, NONE);
+  assert.deepEqual(outline(sections), ['[工作+]', 'x']);
+});
+
+test('projectWorkspaceSections leaves ungrouped rows where the Mac has them, between groups', () => {
+  const groups = [grp('g1', '工作', 'a1', ['a1', 'm1']), grp('g2', '工具', 'b1', ['b1'])];
+  const list = [ws('a1', 'a1', { groupId: 'g1' }), ws('m1', 'm1', { groupId: 'g1' }), ws('u1', 'u1'), ws('b1', 'b1', { groupId: 'g2' }), ws('u2', 'u2')];
+  assert.deepEqual(outline(P.projectWorkspaceSections(list, groups, NONE)), ['[工作+]', 'm1', 'u1', '[工具+]', 'u2']);
+  // No local reordering: a pinned ungrouped row behind an unpinned group stays behind it.
+  const pinned = [ws('a1', 'a1', { groupId: 'g1' }), ws('u1', 'u1', { isPinned: true })];
+  assert.deepEqual(outline(P.projectWorkspaceSections(pinned, groups, NONE)), ['[工作+]', 'u1']);
+});
+
+test('projectWorkspaceSections keeps the pins apart: the header carries the group pin, rows their own', () => {
+  const groups = [grp('g1', '工作', 'a1', ['a1', 'm1'], { isPinned: true })];
+  const sections = P.projectWorkspaceSections([ws('a1', 'a1', { groupId: 'g1' }), ws('m1', 'm1', { groupId: 'g1', isPinned: true })], groups, NONE);
+  assert.deepEqual(outline(sections), ['[工作+]', 'm1']);
+  assert.equal(sections[0].group.isPinned, true);
+  assert.equal(sections[1].ws.isPinned, true);
+});
+
+test('projectWorkspaceSections collapses from this phone first and the Mac second', () => {
+  const groups = [grp('g1', '工作', 'a1', ['a1', 'm1']), grp('g2', '工具', 'b1', ['b1'], { isCollapsed: true })];
+  const list = [ws('a1', 'a1', { groupId: 'g1', unreadCount: 2 }), ws('m1', 'm1', { groupId: 'g1', unreadCount: 3 }), ws('b1', 'b1', { groupId: 'g2', unreadCount: 1 })];
+  // A collapsed header shows the whole group's unread; an expanded one only the anchor's.
+  let sections = P.projectWorkspaceSections(list, groups, new Map([['g1', true], ['g2', false]]));
+  assert.deepEqual(outline(sections), ['[工作-]', '[工具+]']);
+  assert.equal(sections[0].unreadCount, 5);
+  sections = P.projectWorkspaceSections(list, groups, new Map([['g1', false]]));
+  assert.deepEqual(outline(sections), ['[工作+]', 'm1', '[工具-]']);
+  assert.equal(sections[0].unreadCount, 2);
+  // A group the phone has not decided on yet follows the Mac.
+  assert.equal(sections[2].collapsed, true);
+});
+
+test('projectWorkspaceSections marks rows whose name repeats, so they show their directory', () => {
+  const groups = [grp('g1', '工作', 'a1', ['a1']), grp('g3', 'cmux-Harmony', 'h1', ['h1', 'h2'])];
+  const list = [
+    ws('a1', 'api', { groupId: 'g1' }),
+    ws('h1', 'cmux-Harmony', { groupId: 'g3', currentDirectory: '~/work/cmux-Harmony' }),
+    ws('h2', 'cmux-Harmony', { groupId: 'g3', currentDirectory: '~/forks/cmux-Harmony-web' }),
+    ws('d1', 'docs', { currentDirectory: '~/x/docs' }),
+    ws('d2', 'docs', { currentDirectory: '~/y/docs' }),
+    ws('u1', 'unique')
+  ];
+  const sections = P.projectWorkspaceSections(list, groups, NONE);
+  assert.deepEqual(outline(sections), ['[工作+]', '[cmux-Harmony+]', 'h2*', 'd1*', 'd2*', 'u1']);
+  // The header counts by its group's name; the row under it is told apart by its directory.
+  assert.equal(sections[2].showDirectory, true);
+  assert.equal(sections[5].showDirectory, false);
+  // A row with no title is named by its directory, like the row itself shows it.
+  const untitled = P.projectWorkspaceSections([ws('p', '', { currentDirectory: '~/p' }), ws('q', '~/p')], [], NONE);
+  assert.deepEqual(outline(untitled), ['p*', 'q*']);
+});
+
+test('projectWorkspaceSections treats a group_id that names no group as ungrouped, and a listed member as a member', () => {
+  const groups = [grp('g1', '工作', 'a1', ['a1', 'm9'])];
+  const list = [ws('a1', 'a1', { groupId: 'g1' }), ws('m9', 'm9'), ws('lost', 'lost', { groupId: 'nope' })];
+  assert.deepEqual(outline(P.projectWorkspaceSections(list, groups, NONE)), ['[工作+]', 'm9', 'lost']);
+});
+
+test('projectWorkspaceSections still heads a group whose anchor the Mac does not list', () => {
+  const groups = [grp('g1', '工作', 'gone', ['gone', 'm1'])];
+  const sections = P.projectWorkspaceSections([ws('m1', 'm1', { groupId: 'g1', unreadCount: 4 })], groups, NONE);
+  assert.deepEqual(outline(sections), ['[工作+]', 'm1']);
+  assert.equal(sections[0].ws, null);
+  assert.equal(sections[0].unreadCount, 0);
+  assert.equal(P.projectWorkspaceSections([ws('m1', 'm1', { groupId: 'g1', unreadCount: 4 })], groups, new Map([['g1', true]]))[0].unreadCount, 4);
+});
+
+test('projectWorkspaceSections without groups is the plain list', () => {
+  assert.deepEqual(outline(P.projectWorkspaceSections([ws('a', 'a'), ws('b', 'b')], [], NONE)), ['a', 'b']);
+  assert.deepEqual(P.projectWorkspaceSections([], [], NONE), []);
+});
+
+test('lastPathSegment names the directory a row shows', () => {
+  assert.equal(P.lastPathSegment('~/work/api-server'), 'api-server');
+  assert.equal(P.lastPathSegment('/Users/me/proj/'), 'proj');
+  assert.equal(P.lastPathSegment('~'), '~');
+  assert.equal(P.lastPathSegment('/'), '/');
+  assert.equal(P.lastPathSegment(''), '');
+});
+
 test('decodeFeedList keeps only actionable items', () => {
   const items = P.decodeFeedList(JSON.parse(`{"items":[
     {"id":"i1","kind":"permissionRequest","status":"pending","request_id":"r1","tool_name":"Bash",

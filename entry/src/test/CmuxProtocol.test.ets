@@ -93,7 +93,14 @@ export default function protocolTest() {
           { "id": "w2", "title": "docs", "group_id": null, "preview": null, "terminals": [] },
           { "title": "no id" }
         ],
-        "groups": [{ "id": "g1", "name": "cmux-Harmony", "is_collapsed": false, "member_workspace_ids": ["w1"] }]
+        "groups": [
+          { "id": "g1", "name": "cmux-Harmony", "is_collapsed": false, "is_pinned": true, "icon_symbol": "shippingbox",
+            "is_empty": false, "anchor_workspace_id": "w1", "member_workspace_ids": ["w1"],
+            "anchor_workspace_provenance": "user", "anchor_workspace_is_generated": false },
+          { "id": "g2", "name": "归档", "is_collapsed": true, "is_pinned": false, "icon_symbol": null, "is_empty": true,
+            "anchor_workspace_id": "g2", "member_workspace_ids": [],
+            "anchor_workspace_provenance": "unknown", "anchor_workspace_is_generated": false }
+        ]
       }`));
       expect(result.workspaces.length).assertEqual(2);
       expect(result.workspaces[0].id).assertEqual('w1');
@@ -107,8 +114,20 @@ export default function protocolTest() {
       expect(result.workspaces[0].terminals[1].isFocused).assertTrue();
       expect(result.workspaces[1].groupId).assertEqual('');
       expect(result.workspaces[1].terminals.length).assertEqual(0);
-      expect(result.groups.length).assertEqual(1);
+      // Groups in the shape cmux v0.65.2.2 sends (TerminalController+MobileWorkspaceList.swift):
+      // an empty group's anchor id is a placeholder equal to the group id.
+      expect(result.groups.length).assertEqual(2);
       expect(result.groups[0].name).assertEqual('cmux-Harmony');
+      expect(result.groups[0].isCollapsed).assertFalse();
+      expect(result.groups[0].isPinned).assertTrue();
+      expect(result.groups[0].isEmpty).assertFalse();
+      expect(result.groups[0].anchorWorkspaceId).assertEqual('w1');
+      expect(result.groups[0].memberWorkspaceIds.length).assertEqual(1);
+      expect(result.groups[0].memberWorkspaceIds[0]).assertEqual('w1');
+      expect(result.groups[1].isCollapsed).assertTrue();
+      expect(result.groups[1].isEmpty).assertTrue();
+      expect(result.groups[1].anchorWorkspaceId).assertEqual('g2');
+      expect(result.groups[1].memberWorkspaceIds.length).assertEqual(0);
       expect(result.hostStatus).assertNull();
     });
 

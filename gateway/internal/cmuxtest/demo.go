@@ -118,9 +118,50 @@ type demoWorkspace struct {
 
 type demoFeedItem map[string]any
 
-// The demo's groups, as mobile.workspace.list reports them beside the workspaces.
-var demoGroups = []map[string]any{
-	{"id": "grp-work", "name": "工作", "is_collapsed": false, "member_workspace_ids": []string{"ws-api", "ws-docs"}, "is_pinned": false, "is_empty": false},
+// demoGroup is one group of the demo's sidebar. Its members and is_empty are
+// derived from the workspaces when listed, so the two can never disagree.
+type demoGroup struct {
+	id   string
+	name string
+	// anchor is the anchor workspace's id; an empty group's anchor is a
+	// placeholder equal to the group id, as a real cmux sends.
+	anchor string
+	// collapsed and pinned are the Mac sidebar's own states.
+	collapsed bool
+	pinned    bool
+	// icon is an SF Symbol name, or nil.
+	icon       any
+	provenance string // generated | user | unknown
+	generated  bool   // anchor_workspace_is_generated
+}
+
+// The demo's groups in sidebar order, shaped like a real Mac's (checked
+// against cmux v0.65.2.2, TerminalController+MobileWorkspaceList.swift): a
+// pinned group with a generated anchor, a group named after its user anchor
+// beside a same-named member in another directory, a collapsed group, and an
+// empty one.
+var demoGroupSpecs = []demoGroup{
+	{id: "grp-work", name: "工作", anchor: "ws-anchor-work", pinned: true, icon: "briefcase", provenance: "generated", generated: true},
+	{id: "grp-harmony", name: "cmux-Harmony", anchor: "ws-harmony", icon: "shippingbox", provenance: "user"},
+	{id: "grp-lab", name: "实验", anchor: "ws-lab", collapsed: true, icon: "flask", provenance: "generated", generated: true},
+	{id: "grp-archive", name: "归档", icon: nil, provenance: "unknown"},
+}
+
+// demoGroupPinned tells whether a group is pinned in the sidebar.
+func demoGroupPinned(id string) bool {
+	for _, spec := range demoGroupSpecs {
+		if spec.id == id {
+			return spec.pinned
+		}
+	}
+	return false
+}
+
+// inPinnedTier tells whether a workspace is a pinned top-level row of the
+// sidebar: a pinned ungrouped workspace, or a member of a pinned group (a
+// member's pin follows its group).
+func inPinnedTier(ws *demoWorkspace) bool {
+	return ws.group == "" && ws.pinned || ws.group != "" && demoGroupPinned(ws.group)
 }
 
 // Demo is a fake cmux with realistic data: workspaces, terminal grids that
@@ -146,9 +187,13 @@ func NewDemo() *Demo {
 	d := &Demo{
 		Fake:      New(),
 		terminals: map[string]*demoTerminal{},
-		selected:  "ws-api",
+		selected:  "ws-anchor-work",
 	}
 	now := time.Now()
+	// The sidebar in order, pinned tier first: a pinned group with a generated
+	// anchor, a pinned ungrouped workspace, then the unpinned groups and rows
+	// interleaved (11 workspaces, 3 groups with members and an empty one).
+	anchorWorkTerm := &demoTerminal{surfaceID: "surf-anchor-work", title: "zsh", heading: "工作", body: zshBody(), workspaceID: "ws-anchor-work"}
 	apiTerm := &demoTerminal{surfaceID: "surf-api", title: "zsh", heading: "api-server", body: zshBody(), workspaceID: "ws-api", ticking: true}
 	docsTerm := &demoTerminal{surfaceID: "surf-docs", title: "zsh", heading: "docs-site", body: docsBody(), choice: docsChoice(), workspaceID: "ws-docs", ticking: true}
 	dbTerm := &demoTerminal{surfaceID: "surf-db", title: "psql", heading: "迁移", body: dbBody(), workspaceID: "ws-db", ticking: true}
@@ -158,16 +203,29 @@ func NewDemo() *Demo {
 	// A quiet terminal whose surface comes and goes: no clock line, so an idle
 	// screen really is idle, and for 5 s of every 30 it has nothing to show.
 	waitTerm := &demoTerminal{surfaceID: "surf-wait", title: "zsh", heading: "等待恢复", body: zshBody(), workspaceID: "ws-wait", ready: sometimesNotReady(30*time.Second, 5*time.Second)}
-	for _, t := range []*demoTerminal{apiTerm, docsTerm, dbTerm, shTerm, wideTerm, waitTerm} {
+	scratchTerm := &demoTerminal{surfaceID: "surf-scratch", title: "zsh", heading: "scratch", body: zshBody(), workspaceID: "ws-scratch"}
+	harmonyTerm := &demoTerminal{surfaceID: "surf-harmony", title: "claude", heading: "cmux-Harmony", body: zshBody(), workspaceID: "ws-harmony"}
+	harmonyWebTerm := &demoTerminal{surfaceID: "surf-harmony-web", title: "zsh", heading: "cmux-Harmony-web", body: docsBody(), workspaceID: "ws-harmony-web"}
+	labTerm := &demoTerminal{surfaceID: "surf-lab", title: "zsh", heading: "实验", body: zshBody(), workspaceID: "ws-lab"}
+	playTerm := &demoTerminal{surfaceID: "surf-play", title: "zsh", heading: "playground", body: zshBody(), workspaceID: "ws-play", ticking: true}
+	for _, t := range []*demoTerminal{anchorWorkTerm, apiTerm, docsTerm, dbTerm, shTerm, wideTerm, waitTerm, scratchTerm, harmonyTerm, harmonyWebTerm, labTerm, playTerm} {
 		d.terminals[t.surfaceID] = t
 	}
 	d.workspaces = []*demoWorkspace{
-		{id: "ws-api", title: "api-server", directory: "~/work/api-server", preview: "✔ 15 passed, 1 failed", lastActive: now.Add(-20 * time.Second), pinned: true, terminals: []*demoTerminal{apiTerm}, group: "grp-work"},
+		{id: "ws-anchor-work", title: "工作", directory: "~/work", preview: "3 个 agent 在运行", lastActive: now.Add(-time.Minute), pinned: true, terminals: []*demoTerminal{anchorWorkTerm}, group: "grp-work"},
+		{id: "ws-api", title: "api-server", directory: "~/work/api-server", preview: "✔ 15 passed, 1 failed", lastActive: now.Add(-20 * time.Second), terminals: []*demoTerminal{apiTerm}, group: "grp-work"},
 		{id: "ws-docs", title: "docs-site", directory: "~/work/docs-site", preview: "Waiting for approval: npm run build", unread: 3, lastActive: now.Add(-5 * time.Second), terminals: []*demoTerminal{docsTerm}, group: "grp-work"},
+		{id: "ws-wide", title: "网关重构", directory: "~/work/cmux-Harmony/gateway", preview: "✅ 49 passed, 0 failed · 用时 1.2 秒", lastActive: now.Add(-40 * time.Second), terminals: []*demoTerminal{wideTerm}, group: "grp-work"},
+		{id: "ws-scratch", title: "临时", directory: "~/temp", lastActive: now.Add(-2 * time.Hour), pinned: true, terminals: []*demoTerminal{scratchTerm}},
+		// Two workspaces called cmux-Harmony in different directories: the clients
+		// tell the row apart by showing its directory.
+		{id: "ws-harmony", title: "cmux-Harmony", directory: "~/work/cmux-Harmony", preview: "● Claude 正在等待", lastActive: now.Add(-90 * time.Second), terminals: []*demoTerminal{harmonyTerm}, group: "grp-harmony"},
+		{id: "ws-harmony-web", title: "cmux-Harmony", directory: "~/forks/cmux-Harmony-web", lastActive: now.Add(-30 * time.Minute), terminals: []*demoTerminal{harmonyWebTerm}, group: "grp-harmony"},
 		// A quiet workspace: no preview yet, and the Mac has its second terminal focused.
 		{id: "ws-db", title: "数据迁移", directory: "~/work/migration", lastActive: now.Add(-3 * time.Hour), terminals: []*demoTerminal{dbTerm, shTerm}, focused: 1},
-		{id: "ws-wide", title: "网关重构", directory: "~/work/cmux-Harmony/gateway", preview: "✅ 49 passed, 0 failed · 用时 1.2 秒", lastActive: now.Add(-40 * time.Second), terminals: []*demoTerminal{wideTerm}, group: "grp-work"},
 		{id: "ws-wait", title: "等待恢复", directory: "~/work/waiting", lastActive: now.Add(-time.Hour), terminals: []*demoTerminal{waitTerm}},
+		{id: "ws-lab", title: "实验", directory: "~/experiments", lastActive: now.Add(-10 * time.Minute), terminals: []*demoTerminal{labTerm}, group: "grp-lab"},
+		{id: "ws-play", title: "playground", directory: "~/experiments/playground", preview: "待处理：选择 HTTP 客户端库", unread: 2, lastActive: now.Add(-12 * time.Second), terminals: []*demoTerminal{playTerm}, group: "grp-lab"},
 	}
 	for i, ws := range d.workspaces {
 		ws.ref = i + 1
@@ -449,7 +507,47 @@ func (d *Demo) workspaceList() map[string]any {
 			"terminals": terms, "surfaces": surfaces, "simulators": []any{},
 		})
 	}
-	return map[string]any{"workspaces": list, "groups": demoGroups}
+	return map[string]any{"workspaces": list, "groups": d.groupsOf()}
+}
+
+// groupsOf reports the demo's groups beside the workspaces the way the local
+// socket does: members in sidebar order with the anchor first, is_empty derived
+// from the members, and an empty group's anchor a placeholder equal to the
+// group id that must not be used as a workspace id.
+func (d *Demo) groupsOf() []any {
+	out := make([]any, 0, len(demoGroupSpecs))
+	for _, spec := range demoGroupSpecs {
+		members := []string{}
+		for _, ws := range d.workspaces {
+			if ws.group == spec.id {
+				members = append(members, ws.id)
+			}
+		}
+		anchor := spec.anchor
+		if !containsString(members, anchor) {
+			// The anchor was closed: the first member takes over, or the group is empty.
+			anchor = spec.id
+			if len(members) > 0 {
+				anchor = members[0]
+			}
+		}
+		out = append(out, map[string]any{
+			"id": spec.id, "name": spec.name, "is_collapsed": spec.collapsed, "is_pinned": spec.pinned,
+			"icon_symbol": spec.icon, "is_empty": len(members) == 0, "anchor_workspace_id": anchor,
+			"member_workspace_ids": members, "anchor_workspace_provenance": spec.provenance,
+			"anchor_workspace_is_generated": spec.generated && len(members) > 0,
+		})
+	}
+	return out
+}
+
+func containsString(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 // feedList answers feed.list. The real envelope is {revision, items} with the
@@ -701,11 +799,43 @@ func (d *Demo) workspaceAction(req Request, reply ReplyFunc) {
 			target.unread = 1
 		}
 	}
+	if known == "pin" || known == "unpin" {
+		d.moveToTier(target)
+	}
 	d.mu.Unlock()
 	result := workspaceRef(target)
 	result["action"] = known
 	reply(true, result, "", "")
 	d.EmitEvent("workspace.action", map[string]string{"workspace_id": p.WorkspaceID, "action": known})
+}
+
+// moveToTier keeps the sidebar's order after a pin change, the way a real Mac
+// keeps pinned rows in front: a pinned ungrouped workspace moves up behind the
+// pinned rows, an unpinned one down in front of the rest. A member's pin
+// follows its group, so members stay put. Call with the lock held.
+func (d *Demo) moveToTier(ws *demoWorkspace) {
+	if ws.group != "" {
+		return
+	}
+	rest := make([]*demoWorkspace, 0, len(d.workspaces))
+	for _, w := range d.workspaces {
+		if w != ws {
+			rest = append(rest, w)
+		}
+	}
+	// Behind the pinned tier is also in front of the unpinned one.
+	at := len(rest)
+	for i, w := range rest {
+		if !inPinnedTier(w) {
+			at = i
+			break
+		}
+	}
+	ordered := make([]*demoWorkspace, 0, len(rest)+1)
+	ordered = append(ordered, rest[:at]...)
+	ordered = append(ordered, ws)
+	ordered = append(ordered, rest[at:]...)
+	d.workspaces = ordered
 }
 
 func (d *Demo) terminal(req Request) *demoTerminal {

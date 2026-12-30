@@ -302,8 +302,8 @@ func TestDemoWorkspaceActions(t *testing.T) {
 	rename := d.handlers["workspace.rename"]
 	action := d.handlers["workspace.action"]
 
-	if titles := demoTitles(t, list); len(titles) != 5 {
-		t.Fatalf("the demo starts with 5 workspaces, got %v", titles)
+	if titles := demoTitles(t, list); len(titles) != 11 {
+		t.Fatalf("the demo starts with 11 workspaces, got %v", titles)
 	}
 
 	ok, res, code := workspaceCall(t, create, map[string]any{"title": "新玩具", "working_directory": "~/work/new", "focus": false})
@@ -369,6 +369,178 @@ func TestDemoWorkspaceActions(t *testing.T) {
 	if ok, _, code = workspaceCall(t, closeWs, map[string]any{"workspace_id": id}); ok || code != "not_found" {
 		t.Fatalf("closing again should fail with not_found, got ok=%v code=%s", ok, code)
 	}
+}
+
+// TestDemoGroupsFollowTheSidebarInvariants: the demo's groups[] carries every
+// field a real cmux sends and agrees with workspaces[] the way the clients'
+// grouped list assumes (WorkspacesModel+GroupInvariants, v0.65.2.2) — members
+// contiguous with the anchor first, the pinned tier in front, every member id
+// resolvable, an empty group's anchor a placeholder — and pinning an ungrouped
+// workspace moves it between the tiers as the Mac does, since the clients no
+// longer reorder locally.
+func TestDemoGroupsFollowTheSidebarInvariants(t *testing.T) {
+	d := NewDemo()
+	defer d.Close()
+	list := d.handlers["mobile.workspace.list"]
+	action := d.handlers["workspace.action"]
+	closeWs := d.handlers["workspace.close"]
+
+	var result map[string]any
+	list(Request{Params: json.RawMessage(`null`)}, func(ok bool, res any, code, message string) {
+		if !ok {
+			t.Fatalf("workspace.list failed: %s %s", code, message)
+		}
+		result, _ = res.(map[string]any)
+	})
+	rows, _ := result["workspaces"].([]any)
+	groups, _ := result["groups"].([]any)
+	if len(rows) != 11 || len(groups) != 4 {
+		t.Fatalf("expected 11 workspaces and 4 groups, got %d and %d", len(rows), len(groups))
+	}
+	// The order the Mac sidebar has: the pinned tier first, then the unpinned groups and rows interleaved.
+	want := []string{"工作", "api-server", "docs-site", "网关重构", "临时", "cmux-Harmony", "cmux-Harmony", "数据迁移", "等待恢复", "实验", "playground"}
+	if got := demoTitles(t, list); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("the sidebar order changed: %v", got)
+	}
+
+	position := map[string]int{}
+	for i, r := range rows {
+		row := r.(map[string]any)
+		position[row["id"].(string)] = i
+	}
+	checkGroup := func(i int, id, name, anchor string, members []string, pinned, collapsed bool) map[string]any {
+		t.Helper()
+		g := groups[i].(map[string]any)
+		if g["id"] != id || g["name"] != name {
+			t.Fatalf("group %d should be %s %q, got %v", i, id, name, g["id"])
+		}
+		for _, field := range []string{"is_collapsed", "is_pinned", "icon_symbol", "is_empty", "anchor_workspace_id", "member_workspace_ids", "anchor_workspace_provenance", "anchor_workspace_is_generated"} {
+			if _, ok := g[field]; !ok {
+				t.Fatalf("group %s lacks %s, which a real cmux sends", id, field)
+			}
+		}
+		if g["is_pinned"] != pinned || g["is_collapsed"] != collapsed || g["is_empty"] != false {
+			t.Fatalf("group %s: pinned=%v collapsed=%v empty=%v", id, g["is_pinned"], g["is_collapsed"], g["is_empty"])
+		}
+		if g["anchor_workspace_id"] != anchor {
+			t.Fatalf("group %s should be anchored on %s, got %v", id, anchor, g["anchor_workspace_id"])
+		}
+		got := make([]string, 0)
+		for _, m := range g["member_workspace_ids"].([]string) {
+			got = append(got, m)
+		}
+		if strings.Join(got, ",") != strings.Join(members, ",") {
+			t.Fatalf("group %s members should be %v, got %v", id, members, got)
+		}
+		// Members contiguous in sidebar order with the anchor first, each naming the group back.
+		first := position[members[0]]
+		if members[0] != anchor {
+			t.Fatalf("group %s: the anchor %s should lead its members %v", id, anchor, members)
+		}
+		for j, m := range members {
+			if position[m] != first+j {
+				t.Fatalf("group %s: member %s is at %d, expected %d (members must be contiguous)", id, m, position[m], first+j)
+			}
+			if row := demoWorkspaceRow(t, list, m); row["group_id"] != id {
+				t.Fatalf("group %s: member %s has group_id %v", id, m, row["group_id"])
+			}
+		}
+		return g
+	}
+	work := checkGroup(0, "grp-work", "工作", "ws-anchor-work", []string{"ws-anchor-work", "ws-api", "ws-docs", "ws-wide"}, true, false)
+	if work["anchor_workspace_provenance"] != "generated" || work["anchor_workspace_is_generated"] != true || work["icon_symbol"] != "briefcase" {
+		t.Fatalf("grp-work should carry its generated anchor's fields, got %v", work)
+	}
+	if row := demoWorkspaceRow(t, list, "ws-anchor-work"); row["is_pinned"] != true || row["is_selected"] != true {
+		t.Fatalf("the pinned group's anchor should be pinned and the Mac's selection, got %v", row)
+	}
+	if row := demoWorkspaceRow(t, list, "ws-api"); row["is_pinned"] != false {
+		t.Fatalf("a member of a pinned group keeps its own pin flag, got %v", row["is_pinned"])
+	}
+	if row := demoWorkspaceRow(t, list, "ws-scratch"); row["is_pinned"] != true || row["group_id"] != nil {
+		t.Fatalf("ws-scratch should be a pinned ungrouped row, got %v", row)
+	}
+	harmony := checkGroup(1, "grp-harmony", "cmux-Harmony", "ws-harmony", []string{"ws-harmony", "ws-harmony-web"}, false, false)
+	if harmony["anchor_workspace_provenance"] != "user" || harmony["anchor_workspace_is_generated"] != false {
+		t.Fatalf("grp-harmony should carry its user anchor's fields, got %v", harmony)
+	}
+	// The same-named pair: equal titles, different directories.
+	if a, b := demoWorkspaceRow(t, list, "ws-harmony"), demoWorkspaceRow(t, list, "ws-harmony-web"); a["title"] != b["title"] || a["current_directory"] == b["current_directory"] {
+		t.Fatalf("the two cmux-Harmony rows should share a title and differ in directory, got %v / %v", a["title"], b["current_directory"])
+	}
+	checkGroup(2, "grp-lab", "实验", "ws-lab", []string{"ws-lab", "ws-play"}, false, true)
+	// The empty group: hidden on the phones, never a workspace id to resolve.
+	archive := groups[3].(map[string]any)
+	if archive["id"] != "grp-archive" || archive["is_empty"] != true || archive["anchor_workspace_id"] != "grp-archive" || len(archive["member_workspace_ids"].([]string)) != 0 {
+		t.Fatalf("the empty group should carry the placeholder anchor, got %v", archive)
+	}
+	if demoWorkspaceRow(t, list, "grp-archive") != nil {
+		t.Fatalf("the empty group's placeholder anchor must not be a workspace")
+	}
+
+	// Pinning an ungrouped workspace moves it up behind the pinned tier; unpinning brings it back down.
+	ok, res, code := workspaceCall(t, d.handlers["workspace.create"], map[string]any{"title": "新玩具", "working_directory": "~/work/new"})
+	if !ok || code != "" {
+		t.Fatalf("create failed: ok=%v code=%s", ok, code)
+	}
+	id := res["workspace_id"].(string)
+	if titles := demoTitles(t, list); titles[len(titles)-1] != "新玩具" || len(titles) != 12 {
+		t.Fatalf("a created workspace should land at the end, got %v", titles)
+	}
+	if ok, _, code = workspaceCall(t, action, map[string]any{"workspace_id": id, "action": "pin"}); !ok {
+		t.Fatalf("pin failed: %s", code)
+	}
+	if titles := demoTitles(t, list); titles[5] != "新玩具" || titles[6] != "cmux-Harmony" || demoWorkspaceRow(t, list, id)["is_pinned"] != true {
+		t.Fatalf("a pinned workspace should move up behind the pinned tier, got %v", titles)
+	}
+	if ok, _, code = workspaceCall(t, action, map[string]any{"workspace_id": id, "action": "unpin"}); !ok {
+		t.Fatalf("unpin failed: %s", code)
+	}
+	// The boundary is the same slot: behind the pinned rows is in front of the unpinned ones.
+	if titles := demoTitles(t, list); titles[5] != "新玩具" || titles[6] != "cmux-Harmony" || demoWorkspaceRow(t, list, id)["is_pinned"] != false {
+		t.Fatalf("an unpinned workspace should move back down in front of the unpinned tier, got %v", titles)
+	}
+	if row := demoWorkspaceRow(t, list, "ws-api"); row["is_pinned"] != false {
+		t.Fatalf("a member's pin follows its group and must not change here, got %v", row["is_pinned"])
+	}
+	if ok, _, code = workspaceCall(t, action, map[string]any{"workspace_id": "ws-api", "action": "pin"}); !ok {
+		t.Fatalf("pinning a member failed: %s", code)
+	}
+	if titles := demoTitles(t, list); titles[1] != "api-server" {
+		t.Fatalf("a member stays with its group when pinned, got %v", titles)
+	}
+	if ok, _, code = workspaceCall(t, action, map[string]any{"workspace_id": "ws-api", "action": "unpin"}); !ok {
+		t.Fatalf("unpinning a member failed: %s", code)
+	}
+
+	// Closing an anchor hands the group to its first member; closing every member empties it.
+	if ok, _, code = workspaceCall(t, closeWs, map[string]any{"workspace_id": "ws-harmony"}); !ok {
+		t.Fatalf("close the anchor failed: %s", code)
+	}
+	harmony = demoList(t, list)["groups"].([]any)[1].(map[string]any)
+	if harmony["anchor_workspace_id"] != "ws-harmony-web" || harmony["is_empty"] != false {
+		t.Fatalf("after the anchor closed the first member should anchor the group, got %v", harmony)
+	}
+	if ok, _, code = workspaceCall(t, closeWs, map[string]any{"workspace_id": "ws-harmony-web"}); !ok {
+		t.Fatalf("close the last member failed: %s", code)
+	}
+	harmony = demoList(t, list)["groups"].([]any)[1].(map[string]any)
+	if harmony["anchor_workspace_id"] != "grp-harmony" || harmony["is_empty"] != true || len(harmony["member_workspace_ids"].([]string)) != 0 {
+		t.Fatalf("with no members left the group should be empty with the placeholder anchor, got %v", harmony)
+	}
+}
+
+// demoList fetches the demo's whole mobile.workspace.list result.
+func demoList(t *testing.T, list Handler) map[string]any {
+	t.Helper()
+	var result map[string]any
+	list(Request{Params: json.RawMessage(`null`)}, func(ok bool, res any, code, message string) {
+		if !ok {
+			t.Fatalf("workspace.list failed: %s %s", code, message)
+		}
+		result, _ = res.(map[string]any)
+	})
+	return result
 }
 
 // TestDemoRealisticGrids: the wide terminal replays at its own 153x52, every

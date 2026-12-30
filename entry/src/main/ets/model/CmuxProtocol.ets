@@ -172,7 +172,16 @@ export interface WorkspaceTerminal {
 export interface WorkspaceGroup {
   id: string;
   name: string;
+  /** The Mac sidebar's collapse state. The phone only uses it as the first-seen seed of its own. */
   isCollapsed: boolean;
+  /** The group's own pin; the header shows it, rows only their workspace's. */
+  isPinned: boolean;
+  /** No members: hidden on the phone. The anchor id is then a placeholder equal to the group id. */
+  isEmpty: boolean;
+  /** The workspace the header stands for — never a workspace id when the group is empty. */
+  anchorWorkspaceId: string;
+  /** Members in the Mac sidebar's order, the anchor included. */
+  memberWorkspaceIds: string[];
 }
 
 export interface Workspace {
@@ -239,7 +248,11 @@ function decodeGroups(value: Object | null | undefined): WorkspaceGroup[] {
     const group: WorkspaceGroup = {
       id: asString(g['id']),
       name: asString(g['name']),
-      isCollapsed: asBool(g['is_collapsed'])
+      isCollapsed: asBool(g['is_collapsed']),
+      isPinned: asBool(g['is_pinned']),
+      isEmpty: asBool(g['is_empty']),
+      anchorWorkspaceId: asString(g['anchor_workspace_id']),
+      memberWorkspaceIds: stringList(g['member_workspace_ids'])
     };
     out.push(group);
   }

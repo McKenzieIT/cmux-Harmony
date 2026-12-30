@@ -929,7 +929,16 @@ const WIDE = [
     return objects(value).map((g) => ({
       id: str(g.id),
       name: str(g.name),
-      isCollapsed: bool(g.is_collapsed)
+      // The Mac sidebar's collapse state; the phone only uses it as the first-seen seed of its own.
+      isCollapsed: bool(g.is_collapsed),
+      // The group's own pin; the header shows it, rows only their workspace's.
+      isPinned: bool(g.is_pinned),
+      // No members: hidden on the phone. The anchor id is then a placeholder equal to the group id.
+      isEmpty: bool(g.is_empty),
+      // The workspace the header stands for — never a workspace id when the group is empty.
+      anchorWorkspaceId: str(g.anchor_workspace_id),
+      // Members in the Mac sidebar's order, the anchor included.
+      memberWorkspaceIds: stringList(g.member_workspace_ids)
     }));
   }
 
@@ -973,6 +982,130 @@ const WIDE = [
       }
     }
     return ws.terminals[0];
+  }
+
+  // ---------------------------------------------------------------- grouped list
+  // The workspace list as the Mac sidebar groups it: a flat list of lines, each
+  // either a group header (which stands for the group's anchor workspace) or a
+  // workspace row. Mirrors projectWorkspaceSections in the native app's
+  // model/WorkspaceSections.ets.
+
+  const SECTION_GROUP = 'group';
+  const SECTION_WORKSPACE = 'workspace';
+
+  /** What a row is called: its title, or its directory when it has none. */
+  function displayName(ws) {
+    if (!ws) {
+      return '';
+    }
+    return ws.title !== '' ? ws.title : ws.currentDirectory;
+  }
+
+  /** The last segment of a path: "~/work/api-server" is "api-server". */
+  function lastPathSegment(path) {
+    let p = String(path || '');
+    while (p.length > 1 && p.endsWith('/')) {
+      p = p.substring(0, p.length - 1);
+    }
+    const segment = p.substring(p.lastIndexOf('/') + 1);
+    return segment !== '' ? segment : p;
+  }
+
+  /**
+   * Projects mobile.workspace.list into the lines to show, in the Mac's order:
+   * groups, the workspaces inside them and the ungrouped rows all stay where the
+   * Mac sidebar has them (pinned ones already in front), a group's header stands
+   * at the position of its first member and is the anchor's line — the anchor
+   * gets no row of its own, the other members follow in the Mac's order.
+   * `collapsed` is this phone's own table (group id -> collapsed); a group that
+   * is not in it yet follows the Mac's is_collapsed, which is also what the
+   * caller seeds the table with the first time it sees the group.
+   */
+  function projectWorkspaceSections(workspaces, groups, collapsed) {
+    // Only groups with members take part: an empty group's anchor id is a placeholder.
+    const live = new Map();
+    for (const g of groups || []) {
+      if (g.id !== '' && !g.isEmpty) {
+        live.set(g.id, g);
+      }
+    }
+    // A workspace belongs to the group its group_id names; failing that, to a group
+    // that lists it as a member or as its anchor — the same fact, spelled twice.
+    const listed = new Map();
+    for (const g of live.values()) {
+      for (const id of [g.anchorWorkspaceId].concat(g.memberWorkspaceIds)) {
+        if (id !== '' && !listed.has(id)) {
+          listed.set(id, g);
+        }
+      }
+    }
+    const groupOf = (ws) => live.get(ws.groupId) || listed.get(ws.id) || null;
+
+    const list = workspaces || [];
+    const groupByRow = list.map(groupOf);
+    // Where each group starts: its first member in the Mac's order.
+    const firstAt = new Map();
+    groupByRow.forEach((g, i) => {
+      if (g !== null && !firstAt.has(g.id)) {
+        firstAt.set(g.id, i);
+      }
+    });
+
+    const out = [];
+    list.forEach((ws, i) => {
+      const g = groupByRow[i];
+      if (g === null) {
+        out.push({ kind: SECTION_WORKSPACE, group: null, ws: ws, collapsed: false, unreadCount: ws.unreadCount, showDirectory: false });
+        return;
+      }
+      if (firstAt.get(g.id) !== i) {
+        // Shown with the group, at the group's own position.
+        return;
+      }
+      const isCollapsed = collapsed.has(g.id) ? collapsed.get(g.id) === true : g.isCollapsed;
+      const members = [];
+      let anchor = null;
+      let total = 0;
+      list.forEach((m, j) => {
+        if (groupByRow[j] !== g) {
+          return;
+        }
+        members.push(m);
+        total += m.unreadCount;
+        if (m.id === g.anchorWorkspaceId) {
+          anchor = m;
+        }
+      });
+      out.push({
+        kind: SECTION_GROUP, group: g, ws: anchor, collapsed: isCollapsed,
+        unreadCount: isCollapsed ? total : (anchor === null ? 0 : anchor.unreadCount), showDirectory: false
+      });
+      if (isCollapsed) {
+        return;
+      }
+      // The anchor has no row of its own: the header is its line.
+      for (const m of members) {
+        if (m !== anchor) {
+          out.push({ kind: SECTION_WORKSPACE, group: null, ws: m, collapsed: false, unreadCount: m.unreadCount, showDirectory: false });
+        }
+      }
+    });
+
+    // Rows whose name also names another line get their directory too, so the
+    // user can tell them apart. A header counts by its group's name.
+    const counts = new Map();
+    for (const s of out) {
+      const name = s.kind === SECTION_GROUP && s.group !== null && s.group.name !== '' ? s.group.name : displayName(s.ws);
+      if (name !== '') {
+        counts.set(name, (counts.get(name) || 0) + 1);
+      }
+    }
+    for (const s of out) {
+      if (s.kind === SECTION_WORKSPACE && s.ws !== null) {
+        s.showDirectory = (counts.get(displayName(s.ws)) || 0) > 1;
+      }
+    }
+    return out;
   }
 
   const FEED_KIND = { PERMISSION: 'permissionRequest', QUESTION: 'question', EXIT_PLAN: 'exitPlan' };
@@ -1243,6 +1376,10 @@ const WIDE = [
     decodeEvent: decodeEvent,
     decodeGateway: decodeGateway,
     primaryTerminal: primaryTerminal,
+    SECTION_GROUP: SECTION_GROUP,
+    SECTION_WORKSPACE: SECTION_WORKSPACE,
+    projectWorkspaceSections: projectWorkspaceSections,
+    lastPathSegment: lastPathSegment,
     parseHash: parseHash,
     isReadOnlyMethod: isReadOnlyMethod,
     describeError: describeError,

@@ -245,7 +245,7 @@ function checkWorkspaces(result) {
     for (const t of w.terminals) if (!surfaceIds.has(t.surfaceId)) mismatched++;
   }
   if (surfaceIds.size && mismatched) fail(mismatched + ' terminal ids from terminals[] are not in surfaces[]');
-  if (list2.groups.length) ok('groups: ' + list2.groups.map((g) => g.name).join(' | '));
+  checkGroups(raw, rawList, list2);
   if (rawList.length && !withTerminals) fail('no workspace exposes a terminal: terminals[] ids are not where the decoder looks');
   if (unknown.size) info('fields the decoders do not read yet: ' + Array.from(unknown).sort().join(', '));
   if (badTime) fail(badTime + ' workspaces carry a non-numeric last_activity_at');
@@ -258,6 +258,55 @@ function checkWorkspaces(result) {
     info('host_status.workspace_count=' + raw.host_status.workspace_count + ' vs ' + rawList.length + ' listed');
   }
   return dec;
+}
+
+/**
+ * groups[] against the workspaces it was sent with. The clients' grouped list
+ * rests on these relations (cmux v0.65.2.2, WorkspacesModel+GroupInvariants):
+ * a group's anchor is a listed workspace, every member id resolves, and an
+ * empty group's anchor id is only a placeholder equal to the group id.
+ */
+function checkGroups(raw, rawList, dec) {
+  const rawGroups = Array.isArray(raw.groups) ? raw.groups : [];
+  if (!rawGroups.length) {
+    info('no groups on this Mac');
+    return;
+  }
+  const known = ['id', 'name', 'is_collapsed', 'is_pinned', 'icon_symbol', 'is_empty', 'anchor_workspace_id', 'member_workspace_ids',
+    'anchor_workspace_provenance', 'anchor_workspace_is_generated', 'external_id', 'idempotency_key'];
+  const byId = new Map(rawList.filter((w) => w && typeof w.id === 'string').map((w) => [w.id, w]));
+  let empty = 0, collapsed = 0, pinned = 0, anchors = 0;
+  for (let i = 0; i < rawGroups.length; i++) {
+    const g = rawGroups[i] || {};
+    const tag = 'group ' + JSON.stringify(typeof g.name === 'string' ? g.name : g.id);
+    for (const k of keysNotIn(g, known)) info('group field the decoders do not read yet: ' + k);
+    if (typeof g.id !== 'string' || g.id === '') fail(tag + ' has no string id');
+    for (const k of ['is_collapsed', 'is_pinned', 'is_empty']) if (typeof g[k] !== 'boolean') warn(tag + ': ' + k + ' is ' + typeOf(g[k]));
+    const members = Array.isArray(g.member_workspace_ids) ? g.member_workspace_ids : [];
+    const anchor = typeof g.anchor_workspace_id === 'string' ? g.anchor_workspace_id : '';
+    if (g.is_empty === true) {
+      empty++;
+      if (anchor !== g.id) warn(tag + ' is empty but its anchor id is not the placeholder (the group id): ' + show(anchor, 40));
+      if (members.length) fail(tag + ' is empty yet lists ' + members.length + ' members');
+      continue;
+    }
+    if (g.is_collapsed === true) collapsed++;
+    if (g.is_pinned === true) pinned++;
+    if (!byId.has(anchor)) fail(tag + ': the anchor ' + show(anchor, 40) + ' is not in the workspace list, so its header could not be opened');
+    else anchors++;
+    const missing = members.filter((id) => !byId.has(id));
+    if (missing.length) fail(tag + ': ' + missing.length + ' member id(s) are not in the workspace list: ' + missing.slice(0, 3).map((id) => show(id, 24)).join(', '));
+    // Every member row names this group back, and the anchor leads the list.
+    const strays = members.filter((id) => byId.has(id) && byId.get(id).group_id !== g.id);
+    if (strays.length) warn(tag + ': ' + strays.length + ' member(s) carry another group_id: ' + strays.slice(0, 3).map((id) => show(byId.get(id).title || id, 24)).join(', '));
+    if (members.length && anchor && members[0] !== anchor) warn(tag + ': the anchor is not first in member_workspace_ids (the clients handle it)');
+  }
+  if (dec.groups.length) ok('groups: ' + dec.groups.map((g) => g.name + (g.isEmpty ? ' (empty)' : '') + (g.isCollapsed ? ' [collapsed]' : '') + (g.isPinned ? ' [pinned]' : '')).join(' | '));
+  info('groups: ' + rawGroups.length + ' (' + empty + ' empty, ' + collapsed + ' collapsed, ' + pinned + ' pinned), ' + anchors + ' anchors resolve');
+  // The grouped list as both clients draw it, with no local decisions made.
+  const sections = P.projectWorkspaceSections(dec.workspaces, dec.groups, new Map());
+  const heads = sections.filter((s) => s.kind === P.SECTION_GROUP).length;
+  ok('grouped list: ' + heads + ' header(s), ' + (sections.length - heads) + ' row(s), ' + sections.filter((s) => s.kind === P.SECTION_WORKSPACE && s.showDirectory).length + ' row(s) showing a directory');
 }
 
 function checkReplay(surfaceId, title, anchor, res, model) {

@@ -119,6 +119,14 @@ function decodeCapture(outDir) {
     say(sameWs && sameGroups, 'mobile.workspace.list: ' + a.workspaces.length + ' workspaces (' + a.workspaces.reduce((n, w) => n + w.terminals.length, 0) + ' terminals, ' + a.workspaces.filter((w) => w.terminals.some((t) => t.isFocused)).length + ' with a focused one), ' + a.groups.length + ' groups');
     const primary = a.workspaces.filter((w) => protocol.primaryTerminal(w) !== null).length;
     say(primary === a.workspaces.filter((w) => w.terminals.length > 0).length, 'primaryTerminal resolves for every workspace that has a terminal (' + primary + ')');
+    // The grouped list is projected by a mirror on each side; with no local
+    // decisions every group follows the Mac's own collapse state.
+    const { projectWorkspaceSections } = require(path.join(outDir, 'model', 'WorkspaceSections.js'));
+    const undecided = new Map();
+    const sa = projectWorkspaceSections(a.workspaces, a.groups, undecided);
+    const sb = P.projectWorkspaceSections(b.workspaces, b.groups, undecided);
+    const headers = sa.filter((s) => s.kind === 'group').length;
+    say(same(sa, sb), 'grouped list: ' + headers + ' header(s), ' + (sa.length - headers) + ' rows (' + sa.filter((s) => s.kind === 'workspace' && s.showDirectory).length + ' showing a directory); ArkTS and web project identically');
   }
 
   for (const r of frames.replays || []) {
