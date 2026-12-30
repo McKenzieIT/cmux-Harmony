@@ -6,7 +6,7 @@ import { ApplyResult, GridModel } from '../core/terminal/GridModel';
 import { PlacedCluster, layoutSpan } from '../core/terminal/Cluster';
 import { DEFAULT_FIT, DEFAULT_FONT } from '../core/terminal/DisplayStore';
 import { PhoneGrid, ViewportReport, phoneGrid, supportsSharedSizing, viewportReport } from '../core/terminal/SharedSizing';
-import { GridStyle, Workspace, WorkspaceTerminal, decodeReplay } from '../model/CmuxProtocol';
+import { GridStyle, Workspace, WorkspaceSurface, WorkspaceTerminal, decodeReplay } from '../model/CmuxProtocol';
 import { RES } from '../common/Res';
 import { AppStore, describeError } from '../store/AppStore';
 
@@ -214,6 +214,17 @@ export struct TerminalView {
 
   /** One poll: fetch the grid, apply it, repaint, and report the next delay. */
   private async poll(): Promise<number> {
+    if (this.showingMacSurface()) {
+      // A Mac surface is on screen instead of the terminal: nothing to fetch.
+      // When it is gone from the list, the terminal comes back on its own.
+      if (this.currentMacSurface() === null) {
+        this.store.openedMacSurfaceId = '';
+      } else {
+        this.loading = false;
+        this.status = '';
+        return 1000;
+      }
+    }
     const surfaceId = this.surfaceId();
     if (surfaceId === '') {
       this.status = RES.string('terminal_no_surface');
@@ -701,11 +712,28 @@ export struct TerminalView {
           .fontColor($r('app.color.text_secondary'))
           .width('100%')
         ForEach(this.pickerTerminals(), (t: WorkspaceTerminal) => {
-          this.pickerRow(this.terminalLabel(t), t.surfaceId === this.store.openedSurfaceId, (): void => {
+          this.pickerRow(this.terminalLabel(t), !this.showingMacSurface() && t.surfaceId === this.store.openedSurfaceId, (): void => {
             this.pickerOpen = false;
+            this.store.openedMacSurfaceId = '';
             this.switchSurface(t.surfaceId);
           })
         }, (t: WorkspaceTerminal): string => t.surfaceId + '|' + t.title + '|' + (t.surfaceId === this.store.openedSurfaceId))
+        if (this.pickerMacSurfaces().length > 0) {
+          // Surfaces the phone cannot draw (the official app's "Mac Surfaces",
+          // shown as rows when the Mac does not stream browsers): picking one
+          // shows its card, with a way to have the Mac bring it forward.
+          Text($r('app.string.terminal_mac_surfaces'))
+            .fontSize(13)
+            .fontColor($r('app.color.text_secondary'))
+            .width('100%')
+            .margin({ top: 6 })
+          ForEach(this.pickerMacSurfaces(), (s: WorkspaceSurface) => {
+            this.pickerRow(this.surfaceKindLabel(s.kind) + ' · ' + s.title, s.surfaceId === this.store.openedMacSurfaceId, (): void => {
+              this.pickerOpen = false;
+              this.store.openedMacSurfaceId = s.surfaceId;
+            })
+          }, (s: WorkspaceSurface): string => s.surfaceId + '|' + s.title + '|' + (s.surfaceId === this.store.openedMacSurfaceId))
+        }
         if (!this.store.readOnly) {
           this.pickerRow($r('app.string.terminal_new'), false, (): void => {
             this.pickerOpen = false;
@@ -733,6 +761,111 @@ export struct TerminalView {
   private pickerTerminals(): WorkspaceTerminal[] {
     const ws = this.currentWorkspace();
     return ws === null ? [] : ws.terminals;
+  }
+
+  /** True while a surface the phone cannot draw (a browser pane, …) stands in for the terminal. */
+  private showingMacSurface(): boolean {
+    return this.store.openedMacSurfaceId !== '';
+  }
+
+  private pickerMacSurfaces(): WorkspaceSurface[] {
+    const ws = this.currentWorkspace();
+    return ws === null ? [] : ws.macSurfaces;
+  }
+
+  private currentMacSurface(): WorkspaceSurface | null {
+    for (const s of this.pickerMacSurfaces()) {
+      if (s.surfaceId === this.store.openedMacSurfaceId) {
+        return s;
+      }
+    }
+    return null;
+  }
+
+  /** What a Mac surface is called on the phone; kinds the Mac may add fall back to "Mac surface". */
+  private surfaceKindLabel(kind: string): string {
+    switch (kind) {
+      case 'browser':
+      case 'extensionBrowser':
+        return RES.string('terminal_surface_browser');
+      case 'markdown':
+        return RES.string('terminal_surface_markdown');
+      case 'filePreview':
+        return RES.string('terminal_surface_file');
+      case 'todo':
+        return RES.string('terminal_surface_todo');
+      case 'agentSession':
+        return RES.string('terminal_surface_agent');
+      default:
+        return RES.string('terminal_surface_other');
+    }
+  }
+
+  /** "Open on Mac": the Mac selects the workspace and focuses the surface there. */
+  private async openOnMac(s: WorkspaceSurface): Promise<void> {
+    const ws = this.currentWorkspace();
+    if (ws === null) {
+      return;
+    }
+    if (await this.store.focusSurface(ws.id, s.surfaceId)) {
+      this.store.showToast(RES.string('terminal_opened_on_mac'));
+    }
+  }
+
+  /**
+   * The card for a Mac surface the phone cannot draw: what it is, and a way
+   * to have the Mac show it — the official app's fallback card.
+   */
+  @Builder
+  macSurfaceCard() {
+    // On the terminal's dark ground, so in the terminal's own colours: the
+    // theme's text colours are dark in light mode and vanish here.
+    Column({ space: 12 }) {
+      Text(this.surfaceKindLabel(this.currentMacSurface()?.kind ?? ''))
+        .fontSize(13)
+        .fontColor(FALLBACK_FG)
+        .opacity(0.65)
+      Text(this.currentMacSurface()?.title ?? '')
+        .fontSize(17)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(FALLBACK_FG)
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .textAlign(TextAlign.Center)
+      Text(RES.string('terminal_surface_hint', this.surfaceKindLabel(this.currentMacSurface()?.kind ?? '')))
+        .fontSize(13)
+        .fontColor(FALLBACK_FG)
+        .opacity(0.65)
+        .textAlign(TextAlign.Center)
+      Row({ space: 10 }) {
+        Button($r('app.string.terminal_back_to_terminal'), { type: ButtonType.Capsule })
+          .height(38)
+          .fontSize(14)
+          .fontColor($r('app.color.text_primary'))
+          .backgroundColor($r('app.color.surface'))
+          .onClick(() => {
+            this.store.openedMacSurfaceId = '';
+          })
+        if (this.store.canFocusSurface) {
+          Button($r('app.string.terminal_open_on_mac'), { type: ButtonType.Capsule })
+            .height(38)
+            .fontSize(14)
+            .fontColor($r('app.color.on_accent'))
+            .backgroundColor($r('app.color.accent'))
+            .onClick(() => {
+              const s = this.currentMacSurface();
+              if (s !== null) {
+                this.openOnMac(s);
+              }
+            })
+        }
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding(24)
+    .justifyContent(FlexAlign.Center)
+    .backgroundColor(FALLBACK_BG)
   }
 
   /** The terminal as plain text, selectable with a long press; "Copy All" takes the whole screen. */
@@ -978,69 +1111,72 @@ export struct TerminalView {
           .width('100%')
           .padding({ left: 12, right: 12, top: 8, bottom: 8 })
   
-          Stack({ alignContent: Alignment.Center }) {
+        Stack({ alignContent: Alignment.Center }) {
+          if (this.showingMacSurface()) {
+            this.macSurfaceCard()
+          } else {
             Scroll(this.scroller) {
-              // Created once its size is known (1x1 is only the placeholder), so
-              // the canvas never has to grow from nothing.
-              if (this.canvasW > 1) {
-                Canvas(this.ctx)
-                  .width(this.canvasW)
-                  .height(this.canvasH)
-                  .onReady(() => {
-                    this.draw();
+                // Created once its size is known (1x1 is only the placeholder), so
+                // the canvas never has to grow from nothing.
+                if (this.canvasW > 1) {
+                  Canvas(this.ctx)
+                    .width(this.canvasW)
+                    .height(this.canvasH)
+                    .onReady(() => {
+                      this.draw();
+                    })
+                    .onAreaChange((_oldValue: Area, newValue: Area) => {
+                      this.checkCanvasSize(Number(newValue.width), Number(newValue.height));
+                    })
+                }
+              }
+              .width('100%')
+              .height('100%')
+              .scrollable(ScrollDirection.FREE)
+              .scrollBar(BarState.Auto)
+              .padding({ left: EDGE_PAD, right: EDGE_PAD })
+              .onAreaChange((oldValue: Area, newValue: Area) => {
+                const w = Number(newValue.width);
+                const h = Number(newValue.height);
+                // Judged on the scroll offset and the height still on record: once
+                // the view is shorter, the same offset no longer shows the end.
+                const heightChanged = h > 0 && h !== this.viewH;
+                const stick = heightChanged && this.showsEnd(this.viewH);
+                const widthChanged = w > 0 && w !== this.viewW;
+                if (w > 0) {
+                  this.viewW = w;
+                }
+                if (h > 0) {
+                  this.viewH = h;
+                }
+                if (stick) {
+                  // The soft keyboard opened or closed: keep the end of the terminal in view.
+                  this.scrollToEnd();
+                }
+                if (widthChanged && this.store.fitWidth) {
+                  this.relayout();
+                } else if ((widthChanged || heightChanged) && this.phoneWidthActive() && !this.model.isEmpty()) {
+                  // The view changed shape, so the reported grid should follow it.
+                  this.loading = true;
+                  this.poller.kick();
+                }
+              })
+              .gesture(
+                PinchGesture({ fingers: 2, distance: 1 })
+                  .onActionStart(() => {
+                    this.pinchScale = 1;
                   })
-                  .onAreaChange((_oldValue: Area, newValue: Area) => {
-                    this.checkCanvasSize(Number(newValue.width), Number(newValue.height));
+                  .onActionUpdate((event: GestureEvent) => {
+                    this.onPinch(event.scale);
                   })
-              }
-            }
-            .width('100%')
-            .height('100%')
-            .scrollable(ScrollDirection.FREE)
-            .scrollBar(BarState.Auto)
-            .padding({ left: EDGE_PAD, right: EDGE_PAD })
-            .onAreaChange((oldValue: Area, newValue: Area) => {
-              const w = Number(newValue.width);
-              const h = Number(newValue.height);
-              // Judged on the scroll offset and the height still on record: once
-              // the view is shorter, the same offset no longer shows the end.
-              const heightChanged = h > 0 && h !== this.viewH;
-              const stick = heightChanged && this.showsEnd(this.viewH);
-              const widthChanged = w > 0 && w !== this.viewW;
-              if (w > 0) {
-                this.viewW = w;
-              }
-              if (h > 0) {
-                this.viewH = h;
-              }
-              if (stick) {
-                // The soft keyboard opened or closed: keep the end of the terminal in view.
-                this.scrollToEnd();
-              }
-              if (widthChanged && this.store.fitWidth) {
-                this.relayout();
-              } else if ((widthChanged || heightChanged) && this.phoneWidthActive() && !this.model.isEmpty()) {
-                // The view changed shape, so the reported grid should follow it.
-                this.loading = true;
-                this.poller.kick();
-              }
-            })
-            .gesture(
-              PinchGesture({ fingers: 2, distance: 1 })
-                .onActionStart(() => {
-                  this.pinchScale = 1;
-                })
-                .onActionUpdate((event: GestureEvent) => {
-                  this.onPinch(event.scale);
-                })
-            )
-            if (this.loading) {
-              Column({ space: 8 }) {
-                LoadingProgress().width(28).height(28)
-                Text($r('app.string.terminal_loading'))
-                  .fontSize(13)
-                  .fontColor(FALLBACK_FG)
-              }
+              )
+              if (this.loading) {
+                Column({ space: 8 }) {
+                  LoadingProgress().width(28).height(28)
+                  Text($r('app.string.terminal_loading'))
+                    .fontSize(13)
+                    .fontColor(FALLBACK_FG)
+                }
             } else if (this.status !== '') {
               Text(this.status)
                 .fontSize(12)
@@ -1049,8 +1185,9 @@ export struct TerminalView {
                 .borderRadius(6)
                 .padding(8)
                 .maxLines(3)
-            }
-            if (this.fontHud) {
+          }
+          }
+          if (this.fontHud) {
               // A centered readout while zooming, with a way back to the default.
               // Separate from the loading/status overlay: phone-width zoom goes
               // through a loading round, and the HUD should survive it.
@@ -1076,14 +1213,16 @@ export struct TerminalView {
           .layoutWeight(1)
           .backgroundColor(FALLBACK_BG)
   
-          if (this.store.readOnly) {
-            // A read-only pairing watches: no keys, no input, nothing leaves the phone.
-            Text($r('app.string.terminal_read_only'))
-              .fontSize(12)
-              .fontColor($r('app.color.text_secondary'))
-              .width('100%')
-              .padding({ left: 12, right: 12, top: 12, bottom: 12 })
-              .backgroundColor($r('app.color.surface'))
+          if (this.store.readOnly || this.showingMacSurface()) {
+            if (!this.showingMacSurface()) {
+              // A read-only pairing watches: no keys, no input, nothing leaves the phone.
+              Text($r('app.string.terminal_read_only'))
+                .fontSize(12)
+                .fontColor($r('app.color.text_secondary'))
+                .width('100%')
+                .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+                .backgroundColor($r('app.color.surface'))
+            }
           } else {
             this.inputBars()
           }
@@ -1102,6 +1241,14 @@ export struct TerminalView {
     }
     .backgroundColor($r('app.color.background'))
     .title(this.store.openedTitle)
+    .onBackPressed((): boolean => {
+      // Back from a Mac surface's card returns to the terminal that was being watched.
+      if (this.showingMacSurface()) {
+        this.store.openedMacSurfaceId = '';
+        return true;
+      }
+      return false;
+    })
   }
 
   private onPinch(scale: number): void {

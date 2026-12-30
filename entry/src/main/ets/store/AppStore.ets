@@ -31,6 +31,7 @@ export const CAP_SCREEN_ANCHOR: string = 'terminal.render_grid.screen_anchor.v1'
 export const CAP_WORKSPACE_ACTIONS: string = 'workspace.actions.v1';
 export const CAP_WORKSPACE_METADATA: string = 'workspace.metadata.v1';
 export const CAP_WORKSPACE_CLOSE: string = 'workspace.close.v1';
+export const CAP_SURFACE_FOCUS: string = 'surface.focus.v1';
 
 /**
  * The single observable state of the app: pairing, connection, the workspace
@@ -79,6 +80,12 @@ export class AppStore {
   @Trace openedWorkspaceId: string = '';
   @Trace openedSurfaceId: string = '';
   @Trace openedTitle: string = '';
+  /**
+   * A Mac surface the phone cannot draw (a browser pane, …) shown in place of
+   * the terminal, or ''. Kept apart from openedSurfaceId so the terminal that
+   * was being watched is still there when the visit ends, as in the official app.
+   */
+  @Trace openedMacSurfaceId: string = '';
   /** How terminals are drawn; shared by every terminal page and kept between launches. */
   @Trace fontSize: number = DEFAULT_FONT;
   @Trace fitWidth: boolean = DEFAULT_FIT;
@@ -155,6 +162,12 @@ export class AppStore {
 
   get canManageWorkspaces(): boolean {
     return !this.readOnly && (this.canWorkspaceAction || this.canCloseWorkspace);
+  }
+
+  /** Whether the Mac can be asked to bring a surface forward, as the official app's "Open on Mac" needs. */
+  get canFocusSurface(): boolean {
+    const host = this.host;
+    return !this.readOnly && host !== null && host.capabilities.indexOf(CAP_SURFACE_FOCUS) >= 0;
   }
 
   get ready(): boolean {
@@ -260,6 +273,7 @@ export class AppStore {
     this.openedWorkspaceId = '';
     this.openedSurfaceId = '';
     this.openedTitle = '';
+    this.openedMacSurfaceId = '';
     this.readOnly = false;
     this.conn.readOnly = false;
     this.lastSurfaceByWorkspace.clear();
@@ -391,6 +405,7 @@ export class AppStore {
     this.openedWorkspaceId = ws.id;
     this.openedTitle = ws.title;
     this.openedSurfaceId = surfaceId;
+    this.openedMacSurfaceId = '';
     if (ws.isSelected === false && !this.readOnly) {
       // Like the official app, the Mac follows the phone; a read-only pairing leaves it alone.
       this.api.selectWorkspace(ws.id).then((res: RpcResult) => {
@@ -479,6 +494,15 @@ export class AppStore {
       return '';
     }
     return decodeSurfaceText(res.result);
+  }
+
+  /** Asks the Mac to bring a surface forward ("Open on Mac"). Resolves false when it did not. */
+  async focusSurface(workspaceId: string, surfaceId: string): Promise<boolean> {
+    const res = await this.api.focusSurface(workspaceId, surfaceId);
+    if (!res.ok) {
+      this.showToast(describeError(res));
+    }
+    return res.ok;
   }
 
   /** Sends text as a bracketed paste; with submit the agent gets a return key too. */

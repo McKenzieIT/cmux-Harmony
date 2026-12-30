@@ -109,6 +109,8 @@ type demoWorkspace struct {
 	pinned     bool
 	lastActive time.Time
 	terminals  []*demoTerminal
+	/** Surfaces that are not terminals, in the Mac's surfaces[] order. */
+	macSurfaces []demoSurface
 	/** Group id, "" when the workspace is ungrouped. */
 	group string
 	/** Index into terminals of the one the Mac has focused. */
@@ -118,6 +120,16 @@ type demoWorkspace struct {
 }
 
 type demoFeedItem map[string]any
+
+// demoSurface is a workspace surface that is not a terminal (a browser pane,
+// a todo list): listed in surfaces[] with its kind, never in terminals[].
+type demoSurface struct {
+	surfaceID string
+	kind      string
+	title     string
+	// focused is the surface's is_focused, which surface.focus sets.
+	focused bool
+}
 
 // demoGroup is one group of the demo's sidebar. Its members and is_empty are
 // derived from the workspaces when listed, so the two can never disagree.
@@ -214,7 +226,12 @@ func NewDemo() *Demo {
 	}
 	d.workspaces = []*demoWorkspace{
 		{id: "ws-anchor-work", title: "工作", directory: "~/work", preview: "3 个 agent 在运行", lastActive: now.Add(-time.Minute), pinned: true, terminals: []*demoTerminal{anchorWorkTerm}, group: "grp-work"},
-		{id: "ws-api", title: "api-server", directory: "~/work/api-server", preview: "✔ 15 passed, 1 failed", lastActive: now.Add(-20 * time.Second), terminals: []*demoTerminal{apiTerm}, group: "grp-work"},
+		// A browser pane and a todo list beside the terminal, as a real Mac lists them under surfaces[].
+		{id: "ws-api", title: "api-server", directory: "~/work/api-server", preview: "✔ 15 passed, 1 failed", lastActive: now.Add(-20 * time.Second), terminals: []*demoTerminal{apiTerm}, group: "grp-work",
+			macSurfaces: []demoSurface{
+				{surfaceID: "surf-api-docs", kind: "browser", title: "localhost:5173/docs"},
+				{surfaceID: "surf-api-todo", kind: "todo", title: "待办"},
+			}},
 		{id: "ws-docs", title: "docs-site", directory: "~/work/docs-site", preview: "Waiting for approval: npm run build", unread: 3, lastActive: now.Add(-5 * time.Second), terminals: []*demoTerminal{docsTerm}, group: "grp-work"},
 		{id: "ws-wide", title: "网关重构", directory: "~/work/cmux-Harmony/gateway", preview: "✅ 49 passed, 0 failed · 用时 1.2 秒", lastActive: now.Add(-40 * time.Second), terminals: []*demoTerminal{wideTerm}, group: "grp-work"},
 		{id: "ws-scratch", title: "临时", directory: "~/temp", lastActive: now.Add(-2 * time.Hour), pinned: true, terminals: []*demoTerminal{scratchTerm}},
@@ -302,6 +319,7 @@ func NewDemo() *Demo {
 	d.On("workspace.action", d.workspaceAction)
 	d.On("surface.split", d.splitSurface)
 	d.On("surface.read_text", d.readSurfaceText)
+	d.On("surface.focus", d.focusSurface)
 	d.On("feed.list", func(req Request, reply ReplyFunc) { reply(true, d.feedList(req), "", "") })
 	d.On("feed.permission.reply", func(req Request, reply ReplyFunc) { d.resolve(req, reply) })
 	d.On("feed.question.reply", func(req Request, reply ReplyFunc) { d.resolve(req, reply) })
@@ -465,7 +483,7 @@ func (d *Demo) hostStatus() map[string]any {
 		"host_service":      map[string]any{"routes": []any{}, "port": nil, "is_running": false, "active_connection_count": 0, "configured_port": 58465, "last_error": nil, "pending_port_change": false, "uses_ephemeral_fallback": false},
 		"mac_display_name":  "McKenzie 的 Mac",
 		"mac_device_id":     "0B7F3C2A-5D1E-4C8B-9A6F-2E3D4C5B6A78",
-		"capabilities":      []string{"terminal.replay.v1", "terminal.render_grid.v1", "terminal.render_grid.screen_anchor.v1", "terminal.shared_sizing.v1", "feed.v1", "events.v1", "workspace.actions.v1", "workspace.metadata.v1", "workspace.close.v1", "workspace.groups.v1", "workspace.read_state.v1"},
+		"capabilities":      []string{"terminal.replay.v1", "terminal.render_grid.v1", "terminal.render_grid.screen_anchor.v1", "terminal.shared_sizing.v1", "feed.v1", "events.v1", "workspace.actions.v1", "workspace.metadata.v1", "workspace.close.v1", "workspace.groups.v1", "workspace.read_state.v1", "surface.focus.v1"},
 		"workspace_count":   count,
 		"terminal_fidelity": "render_grid",
 	}
@@ -490,6 +508,11 @@ func (d *Demo) workspaceList() map[string]any {
 			})
 			surfaces = append(surfaces, map[string]any{
 				"surface_id": t.surfaceID, "kind": "terminal", "title": t.title, "is_focused": focused, "file_path": nil,
+			})
+		}
+		for _, s := range ws.macSurfaces {
+			surfaces = append(surfaces, map[string]any{
+				"surface_id": s.surfaceID, "kind": s.kind, "title": s.title, "is_focused": s.focused, "file_path": nil,
 			})
 		}
 		var preview any
@@ -792,6 +815,61 @@ func (d *Demo) readSurfaceText(req Request, reply ReplyFunc) {
 		"surface_id": t.surfaceID, "surface_ref": "",
 		"window_id": "win-1", "window_ref": "window:1",
 	}, "", "")
+}
+
+// focusSurface handles surface.focus (checked against cmux v0.65.2.2,
+// ControlCommandCoordinator+Surface.swift and +SurfaceJumpToLastPrompt.swift):
+// workspace_id picks the workspace, surface_id the surface, and the Mac ends up
+// with that workspace selected and the surface focused; the answer names both.
+// The official app sends this for surfaces the phone cannot draw ("Open on Mac").
+func (d *Demo) focusSurface(req Request, reply ReplyFunc) {
+	var p struct {
+		WorkspaceID string `json:"workspace_id"`
+		SurfaceID   string `json:"surface_id"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	if p.SurfaceID == "" {
+		reply(false, nil, "invalid_params", "Missing or invalid surface_id")
+		return
+	}
+	d.mu.Lock()
+	var target *demoWorkspace
+	for _, ws := range d.workspaces {
+		if ws.id == p.WorkspaceID {
+			target = ws
+		}
+	}
+	if target == nil {
+		d.mu.Unlock()
+		reply(false, nil, "not_found", "Workspace not found")
+		return
+	}
+	found := false
+	for i, t := range target.terminals {
+		if t.surfaceID == p.SurfaceID {
+			target.focused = i
+			found = true
+		}
+	}
+	for i := range target.macSurfaces {
+		target.macSurfaces[i].focused = target.macSurfaces[i].surfaceID == p.SurfaceID
+		if target.macSurfaces[i].focused {
+			found = true
+		}
+	}
+	if !found {
+		d.mu.Unlock()
+		reply(false, nil, "not_found", "Surface not found")
+		return
+	}
+	d.selected = target.id
+	result := map[string]any{
+		"window_id": "win-1", "window_ref": "window:1",
+		"workspace_id": target.id, "workspace_ref": fmt.Sprintf("workspace:%d", target.ref),
+		"surface_id": p.SurfaceID, "surface_ref": "",
+	}
+	d.mu.Unlock()
+	reply(true, result, "", "")
 }
 
 // closeWorkspace handles workspace.close: the workspace and its terminals are

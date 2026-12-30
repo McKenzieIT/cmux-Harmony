@@ -30,7 +30,9 @@
 | 1.8 | 把 App 切后台 10 秒再回来 | 断开后重连，列表与审批刷新，终端页恢复轮询 | hilog |
 | 1.9 | 保持连接 5 分钟 | 网关日志无错误；Mac 上 cmux 不卡（每次 replay 只取屏幕，`max_scrollback_rows: 0`） | 网关日志 |
 | 1.10 | App 留在前台，重启 Mac 上的网关（Ctrl-C 再 `run`；不碰 cmux） | 1 s 内显示"未连接，正在重试"，之后按退避重试（1 s 起、最长 15 s）；网关回来后**不用碰 App**，下一次重试就连上（模拟器上约 5 s）。这是 2026-12-30 修掉的"连接失败只报 error 不报 close、卡死在连接中"的路径，要在真机对真实网关再确认一次 | hilog（`websocket error` → `reconnect attempt failed` → 连上） |
-| 1.11 | 打开一个**分屏的工作区**（多个终端），用「切换终端」切到另一个终端；再从一张审批卡进入 | 手机显示切过去的那个终端；**Mac 上的焦点不变**（切换只是换一个 `surface_id` 去 replay）；从审批卡进入打开的是该卡所属的终端 | 截图；Mac 屏幕前后对比 |
+| 1.11 | 打开一个**分屏的工作区**（多个终端），用「终端」菜单切到另一个终端；再从一张审批卡进入 | 菜单里「终端」段每个终端一行、当前那个带 ✓；手机显示切过去的那个终端；**Mac 上的焦点不变**（切换只是换一个 `surface_id` 去 replay）；从审批卡进入打开的是该卡所属的终端 | 截图；Mac 屏幕前后对比 |
+| 1.12 | 终端菜单里点「以文本查看」 | 弹出「终端文本」：当前画面的纯文本，可长按选择，「全部复制」可用；网关日志里是 `surface.read_text`，**Mac 上什么都不变**（只读白名单放行它） | 截图；网关日志 |
+| 1.13 | 打开一个有**非终端表面**的工作区（Mac 上带浏览器面板或待办清单的） | 菜单里多一段「Mac 表面」，列出这些表面；选一个后终端区换成卡片（是什么、叫什么、「返回终端」）；**只读下没有「在 Mac 上打开」**；返回键回到原来的终端 | 截图 |
 
 ## 2. 写操作（用户在场；只动 cmux-Harmony 工作区和临时新建的「cmux-Harmony 测试」）
 
@@ -52,7 +54,8 @@
 | 2.5 | 在新工作区的终端页输入 `echo hello from harmony` 并发送 | 返回 `{delivery, submitted: true, terminal_seq}`；终端显示该行和输出 | Mac 上该终端出现命令与输出 | — |
 | 2.6 | 按键：↑、Ctrl-C、Esc、Tab | 返回 `{workspace_id, surface_id, queued, terminal_seq}`；终端行为与在 Mac 上按键一致（↑ 调出上一条命令，Ctrl-C 换新提示符） | 终端画面 | — |
 | 2.7 | 「仅粘贴」一段多行文字，不提交 | `submitted: false`，文字留在输入行 | 终端上出现文字但未执行 | Ctrl-C |
-| 2.8 | 用户在 Mac 上把「cmux-Harmony 测试」分屏（两端有了「新建终端」之后也可以从手机分，顺便验证它）。然后从手机用「切换终端」切到**非聚焦**的那个终端，输入 `echo split from harmony` 并发送 | 返回 `{delivery, submitted: true, terminal_seq}`；文字发到那个终端，不是聚焦的那个 | 对应的 pane 出现该行，聚焦的 pane 不变 | — |
+| 2.8 | 从手机在「cmux-Harmony 测试」里点「终端」→「新建终端」 | 返回 `{window_id, workspace_id, pane_id, surface_id, surface_ref, …}`，`surface_id` 是新终端；Mac 上该工作区向右分屏出一个终端、**焦点不变**（`focus: false`）；手机自动切到新终端，菜单里多一行。然后切到**非聚焦**的那个终端，输入 `echo split from harmony` 并发送 | 对应的 pane 出现该行，聚焦的 pane 不变 | 2.10 关闭（连终端一起） |
+| 2.8a | 用户在 Mac 上给「cmux-Harmony 测试」开一个浏览器面板；从手机「终端」→「Mac 表面」选它，点「在 Mac 上打开」 | 卡片显示"浏览器 · 标题"；返回 `{workspace_id, surface_id, window_id, …}`；Mac 上该工作区被选中、浏览器面板调到前面；手机提示"已在 Mac 上打开" | 侧栏选中 + 面板在前 | 结束时把选中切回（第 4 节） |
 | 2.9 | 在分屏的一个 pane 上打开「按手机宽度」 | 手机上整行可见；Mac 上那个 pane 被 cmux 标出边框、按手机宽度重排；关掉后约 5 秒恢复原来的尺寸与换行（分屏布局里的行为只在源码里看过，没实测） | pane 的边框出现又消失 | 关掉开关，等 5 秒 |
 | 2.10 | 关闭「cmux-Harmony 测试」 | 列表里消失；返回 `{window_id, window_ref, workspace_id, workspace_ref}` | 侧栏消失 | — |
 

@@ -438,6 +438,45 @@ func TestDemoSplitAndReadText(t *testing.T) {
 	}
 }
 
+// TestDemoMacSurfaces: the surfaces the phone cannot draw travel in surfaces[]
+// with their kinds and never in terminals[]; surface.focus selects their
+// workspace on the Mac, marks the surface focused and names both in its answer.
+func TestDemoMacSurfaces(t *testing.T) {
+	d := NewDemo()
+	defer d.Close()
+	list := d.handlers["mobile.workspace.list"]
+	focus := d.handlers["surface.focus"]
+
+	row := demoWorkspaceRow(t, list, "ws-api")
+	terms, _ := row["terminals"].([]any)
+	surfaces, _ := row["surfaces"].([]any)
+	if len(terms) != 1 || len(surfaces) != 3 {
+		t.Fatalf("ws-api should list one terminal and three surfaces, got %v / %v", terms, surfaces)
+	}
+	if s := surfaces[1].(map[string]any); s["kind"] != "browser" || s["surface_id"] != "surf-api-docs" || s["is_focused"] != false {
+		t.Fatalf("the browser pane should be a non-focused surface, got %v", s)
+	}
+	if row["is_selected"] != false {
+		t.Fatalf("ws-api should not be selected at first, got %v", row["is_selected"])
+	}
+
+	ok, res, code := workspaceCall(t, focus, map[string]any{"workspace_id": "ws-api", "surface_id": "surf-api-docs"})
+	if !ok || code != "" || res["workspace_id"] != "ws-api" || res["surface_id"] != "surf-api-docs" {
+		t.Fatalf("focus should answer the workspace and surface, got ok=%v code=%s res=%v", ok, code, res)
+	}
+	row = demoWorkspaceRow(t, list, "ws-api")
+	surfaces, _ = row["surfaces"].([]any)
+	if row["is_selected"] != true || surfaces[1].(map[string]any)["is_focused"] != true || surfaces[2].(map[string]any)["is_focused"] != false {
+		t.Fatalf("focus should select the workspace and focus the surface, got %v", row)
+	}
+	if ok, _, code = workspaceCall(t, focus, map[string]any{"workspace_id": "ws-api", "surface_id": "surf-nope"}); ok || code != "not_found" {
+		t.Fatalf("an unknown surface should fail with not_found, got ok=%v code=%s", ok, code)
+	}
+	if ok, _, code = workspaceCall(t, focus, map[string]any{"workspace_id": "ws-api"}); ok || code != "invalid_params" {
+		t.Fatalf("a missing surface_id should fail with invalid_params, got ok=%v code=%s", ok, code)
+	}
+}
+
 // TestDemoGroupsFollowTheSidebarInvariants: the demo's groups[] carries every
 // field a real cmux sends and agrees with workspaces[] the way the clients'
 // grouped list assumes (WorkspacesModel+GroupInvariants, v0.65.2.2) — members

@@ -862,6 +862,59 @@ input {
   color: var(--accent);
 }
 
+/* The label over a menu section, like the official app's inline menu titles. */
+.sheet-label {
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+/* A Mac surface the phone cannot draw: what it is, and a way to have the Mac show it.
+   On the terminal's dark ground, so in the terminal's own colours: the theme's
+   text colours are dark in light mode and vanish here. */
+.mac-surface {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  background: var(--term-bg);
+  color: var(--term-fg);
+  text-align: center;
+}
+
+.mac-kind,
+.mac-hint {
+  font-size: 13px;
+  opacity: 0.65;
+}
+
+.mac-title {
+  max-width: 100%;
+  font-size: 17px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mac-hint {
+  margin: 0;
+}
+
+.mac-btns {
+  display: flex;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.mac-btns .btn {
+  height: 38px;
+  font-size: 14px;
+}
+
 .dialog-text {
   max-width: 480px;
 }

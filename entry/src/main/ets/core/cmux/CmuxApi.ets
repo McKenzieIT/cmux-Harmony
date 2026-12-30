@@ -81,6 +81,11 @@ interface SurfaceIdParams {
   surface_id: string;
 }
 
+interface SurfaceFocusParams {
+  workspace_id: string;
+  surface_id: string;
+}
+
 /**
  * Typed wrappers for the cmux control-socket methods this app uses. Everything
  * goes through the gateway, which relays to the Mac untouched.
@@ -219,5 +224,15 @@ export class CmuxApi {
   readSurfaceText(surfaceId: string): Promise<RpcResult> {
     const params: SurfaceIdParams = { surface_id: surfaceId };
     return this.conn.request('surface.read_text', params);
+  }
+
+  /**
+   * Asks the Mac to bring a surface to the front (its workspace is selected
+   * and the surface focused there). The official app offers this for surfaces
+   * the phone cannot draw, behind capability surface.focus.v1.
+   */
+  focusSurface(workspaceId: string, surfaceId: string): Promise<RpcResult> {
+    const params: SurfaceFocusParams = { workspace_id: workspaceId, surface_id: surfaceId };
+    return this.conn.request('surface.focus', params);
   }
 }

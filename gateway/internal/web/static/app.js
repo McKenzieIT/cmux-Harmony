@@ -93,6 +93,16 @@
     textLoading: '正在读取…',
     copied: '已复制',
     copyFailed: '复制失败',
+    macSurfaces: 'Mac 表面',
+    surfaceKinds: {
+      browser: '浏览器', extensionBrowser: '浏览器', markdown: 'Markdown', filePreview: '文件预览',
+      todo: '待办清单', agentSession: 'agent 会话'
+    },
+    surfaceOther: 'Mac 表面',
+    surfaceHint: '这是 Mac 上的%s，手机上看不到它的内容',
+    openOnMac: '在 Mac 上打开',
+    backToTerminal: '返回终端',
+    openedOnMac: '已在 Mac 上打开',
     kinds: { permissionRequest: '权限请求', question: '提问', exitPlan: '退出计划模式' },
     modes: {
       once: '允许一次', always: '始终允许', all: '全部允许', deny: '拒绝',
@@ -206,7 +216,7 @@
     collapsed: loadCollapsed(),
     feed: [],
     screen: 'pair',
-    opened: { workspaceId: '', surfaceId: '', title: '' },
+    opened: { workspaceId: '', surfaceId: '', title: '', macSurfaceId: '' },
     fitWidth: lsGet(LS.fit) !== '0',
     fontSize: parseInt(lsGet(LS.font) || '13', 10) || 13,
     // "按手机宽度显示": ask cmux to lay the terminal out at this screen's size.
@@ -246,6 +256,11 @@
 
   function canCloseWorkspace() {
     return hostCapabilities().indexOf('workspace.close.v1') >= 0;
+  }
+
+  /** "Open on Mac" needs the surface.focus.v1 capability, and changes the Mac: never for a read-only pairing. */
+  function canFocusSurface() {
+    return !state.readOnly && hostCapabilities().indexOf('surface.focus.v1') >= 0;
   }
 
   function canManageWorkspaces() {
@@ -600,6 +615,16 @@
   }
 
   async function pollTerminal() {
+    if (state.opened.macSurfaceId !== '') {
+      // A Mac surface is on screen instead of the terminal: nothing to fetch.
+      // When it is gone from the list, the terminal comes back on its own.
+      if (currentMacSurface() === null) {
+        state.opened.macSurfaceId = '';
+        renderScreen();
+      } else {
+        return 1000;
+      }
+    }
     const surfaceId = state.opened.surfaceId;
     if (!surfaceId) {
       term.status = TEXT.noSurface;
@@ -989,8 +1014,10 @@
   /** Shows or hides what a read-only pairing must not offer; call after renderHeader/renderScreen. */
   function applyReadOnlyUI() {
     const ro = state.readOnly;
-    $('term-inputs').classList.toggle('hidden', ro);
-    $('term-readonly').classList.toggle('hidden', !ro);
+    // A Mac surface's card has nothing to type into: no key bar, no read-only note either.
+    const showingSurface = state.opened.macSurfaceId !== '';
+    $('term-inputs').classList.toggle('hidden', ro || showingSurface);
+    $('term-readonly').classList.toggle('hidden', !ro || showingSurface);
     $('phone-switch').classList.toggle('hidden', ro);
     $('ws-new').classList.toggle('hidden', ro);
   }
@@ -1011,6 +1038,7 @@
       renderFeed();
     } else if (state.screen === 'terminal') {
       renderTermSheet();
+      renderMacSurface();
     }
     applyReadOnlyUI();
   }
@@ -1122,22 +1150,90 @@
     const ws = currentWorkspace();
     const list = $('term-sheet-list');
     list.textContent = '';
+    const showingSurface = state.opened.macSurfaceId !== '';
     for (const t of ws === null ? [] : ws.terminals) {
       const row = el('button', 'term-row');
       row.type = 'button';
       row.setAttribute('role', 'menuitem');
       row.appendChild(el('span', 'name', t.title !== '' ? t.title : TEXT.terminalUntitled));
-      if (t.surfaceId === state.opened.surfaceId) {
+      // While a Mac surface stands in for the terminal, no terminal carries the tick.
+      if (!showingSurface && t.surfaceId === state.opened.surfaceId) {
         row.appendChild(el('span', 'tick', '✓'));
       }
       row.addEventListener('click', () => {
         closeTermSheet();
+        state.opened.macSurfaceId = '';
         switchTerminal(t.surfaceId);
+      });
+      list.appendChild(row);
+    }
+    // Surfaces the phone cannot draw: the official app's "Mac Surfaces",
+    // listed as rows when the Mac does not stream browsers. Picking one shows
+    // its card, with a way to have the Mac bring it forward.
+    const surfaces = ws === null ? [] : ws.macSurfaces;
+    if (surfaces.length > 0) {
+      list.appendChild(el('div', 'sheet-label', TEXT.macSurfaces));
+    }
+    for (const s of surfaces) {
+      const row = el('button', 'term-row');
+      row.type = 'button';
+      row.setAttribute('role', 'menuitem');
+      row.appendChild(el('span', 'name', surfaceKindLabel(s.kind) + ' · ' + s.title));
+      if (s.surfaceId === state.opened.macSurfaceId) {
+        row.appendChild(el('span', 'tick', '✓'));
+      }
+      row.addEventListener('click', () => {
+        closeTermSheet();
+        state.opened.macSurfaceId = s.surfaceId;
+        renderScreen();
+        term.poller.kick();
       });
       list.appendChild(row);
     }
     // A split changes the Mac, so a read-only pairing does not offer it.
     $('term-new').classList.toggle('hidden', state.readOnly);
+  }
+
+  /** What a Mac surface is called on the phone; kinds the Mac may add fall back to "Mac surface". */
+  function surfaceKindLabel(kind) {
+    return TEXT.surfaceKinds[kind] || TEXT.surfaceOther;
+  }
+
+  function currentMacSurface() {
+    const ws = currentWorkspace();
+    if (ws === null || state.opened.macSurfaceId === '') {
+      return null;
+    }
+    return ws.macSurfaces.find((s) => s.surfaceId === state.opened.macSurfaceId) || null;
+  }
+
+  /** The card for a Mac surface the phone cannot draw, in place of the terminal and its inputs. */
+  function renderMacSurface() {
+    const s = currentMacSurface();
+    const showing = s !== null;
+    $('mac-surface').classList.toggle('hidden', !showing);
+    $('term-scroll').classList.toggle('hidden', showing);
+    if (showing) {
+      const kind = surfaceKindLabel(s.kind);
+      $('mac-surface-kind').textContent = kind;
+      $('mac-surface-title').textContent = s.title;
+      $('mac-surface-hint').textContent = TEXT.surfaceHint.replace('%s', kind);
+      $('mac-open').classList.toggle('hidden', !canFocusSurface());
+    }
+  }
+
+  /** "Open on Mac": the Mac selects the workspace and focuses the surface there. */
+  async function openOnMac() {
+    const s = currentMacSurface();
+    if (s === null || !ready()) {
+      return;
+    }
+    const res = await conn.request('surface.focus', { workspace_id: state.opened.workspaceId, surface_id: s.surfaceId });
+    if (res.ok) {
+      toast(TEXT.openedOnMac);
+    } else {
+      toast(P.describeError(res));
+    }
   }
 
   function openTermSheet() {
@@ -1433,7 +1529,7 @@
       closeDialog();
       if (await workspaceRequest('workspace.close', { workspace_id: wsId })) {
         if (state.opened.workspaceId === wsId) {
-          state.opened = { workspaceId: '', surfaceId: '', title: '' };
+          state.opened = { workspaceId: '', surfaceId: '', title: '', macSurfaceId: '' };
         }
       }
     }
@@ -1455,7 +1551,8 @@
     state.opened = {
       workspaceId: ws.id,
       surfaceId: primary.surfaceId,
-      title: ws.title
+      title: ws.title,
+      macSurfaceId: ''
     };
     // Like the official app, the Mac follows the phone; a read-only pairing leaves it alone.
     if (!ws.isSelected && !state.readOnly) {
@@ -1473,7 +1570,8 @@
     state.opened = {
       workspaceId: item.workspaceId,
       surfaceId: item.surfaceId,
-      title: item.workspaceTitle
+      title: item.workspaceTitle,
+      macSurfaceId: ''
     };
     resetTerminal();
     showScreen('terminal');
@@ -1777,7 +1875,16 @@
 
   function wire() {
     document.addEventListener('keydown', onTerminalKey);
-    $('nav-back').addEventListener('click', () => showScreen('list'));
+    $('nav-back').addEventListener('click', () => {
+      // Back from a Mac surface's card returns to the terminal that was being watched.
+      if (state.screen === 'terminal' && state.opened.macSurfaceId !== '') {
+        state.opened.macSurfaceId = '';
+        renderScreen();
+        term.poller.kick();
+        return;
+      }
+      showScreen('list');
+    });
     $('nav-refresh').addEventListener('click', () => refreshAll());
     $('nav-feed').addEventListener('click', () => showScreen('feed'));
     // Tapping the badge switches between watching and acting; the request path enforces it.
@@ -1921,6 +2028,12 @@
     $('text-copy').addEventListener('click', copyAllText);
     $('text-done').addEventListener('click', () => {
       $('text-dialog').classList.add('hidden');
+    });
+    $('mac-open').addEventListener('click', openOnMac);
+    $('mac-back').addEventListener('click', () => {
+      state.opened.macSurfaceId = '';
+      renderScreen();
+      term.poller.kick();
     });
 
     // Pause networking while the page is hidden; resume when it comes back.
