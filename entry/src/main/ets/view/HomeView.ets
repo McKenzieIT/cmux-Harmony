@@ -1,14 +1,19 @@
 import { ConnState } from '../core/cmux/CmuxConnection';
 import { Workspace } from '../model/CmuxProtocol';
+import { SECTION_GROUP, WorkspaceSection } from '../model/WorkspaceSections';
 import { RES } from '../common/Res';
 import { AppRuntime } from '../common/AppRuntime';
 import { AppStore } from '../store/AppStore';
+import { GroupHeader } from '../component/GroupHeader';
 import { WorkspaceRow } from '../component/WorkspaceRow';
 
 /**
- * The workspace list, shown once a Mac is paired. Tapping a workspace opens
- * its terminal; the ⋯ menu of a row and the create button manage workspaces
- * (what is offered follows the Mac's capabilities).
+ * The workspace list, shown once a Mac is paired, grouped the way the Mac
+ * sidebar is: a header per group that stands for the group's anchor workspace,
+ * the other members under it, ungrouped rows in between, all in the Mac's
+ * order. Tapping a line opens its workspace's terminal; the ⋯ menu of a row
+ * and the create button manage workspaces (what is offered follows the Mac's
+ * capabilities).
  */
 @ComponentV2
 export struct HomeView {
@@ -23,6 +28,25 @@ export struct HomeView {
   @Local editorText: string = '';
   @Local editorError: string = '';
   @Local editorSending: boolean = false;
+
+  /**
+   * Same-key lines are not re-rendered, so every mutable field a line shows
+   * has to be part of its key: a header's collapse state, badge, pin and the
+   * anchor's selection, preview and time; a row's selection, pin, unread,
+   * time, title, preview and directory hint.
+   */
+  private sectionKey(item: WorkspaceSection): string {
+    const ws = item.ws;
+    if (item.kind === SECTION_GROUP) {
+      const g = item.group;
+      return 'g:' + (g === null ? '' : g.id + ':' + g.name + ':' + (g.isPinned ? 'p' : '')) + ':' +
+        (item.collapsed ? 'c' : 'e') + ':' + item.unreadCount + ':' +
+        (ws.isSelected ? 's' : '') + ':' + ws.lastActivityAt + ':' + ws.preview;
+    }
+    return ws.id + ':' + (item.group !== null ? 'm:' : '') + (ws.isSelected ? 's' : '') + (ws.isPinned ? 'p' : '') + ':' +
+      ws.unreadCount + ':' + ws.lastActivityAt + ':' + ws.title + ':' + ws.preview + ':' +
+      (item.showDirectory ? ws.currentDirectory : '');
+  }
 
   private statusLabel(): Resource {
     if (this.store.connState === ConnState.Connected) {
@@ -403,23 +427,32 @@ export struct HomeView {
             .padding(32)
           } else {
             List() {
-              ForEach(this.store.workspaces, (ws: Workspace) => {
+              ForEach(this.store.sections, (item: WorkspaceSection) => {
                 ListItem() {
-                  WorkspaceRow({
-                    ws: ws,
-                    onTap: (): void => this.openWorkspace(ws),
-                    menuEnabled: this.store.canManageWorkspaces,
-                    onMenu: (): void => {
-                      this.menuWs = ws;
-                    }
-                  })
+                  if (item.kind === SECTION_GROUP) {
+                    // The header stands for the anchor: tapping it opens that
+                    // workspace, the arrow collapses the group on this phone.
+                    GroupHeader({
+                      section: item,
+                      onOpen: (): void => this.openWorkspace(item.ws),
+                      onToggle: (): void => {
+                        this.store.toggleGroup(item.group === null ? '' : item.group.id);
+                      }
+                    })
+                  } else {
+                    WorkspaceRow({
+                      ws: item.ws,
+                      member: item.group !== null,
+                      showDirectory: item.showDirectory,
+                      onTap: (): void => this.openWorkspace(item.ws),
+                      menuEnabled: this.store.canManageWorkspaces,
+                      onMenu: (): void => {
+                        this.menuWs = item.ws;
+                      }
+                    })
+                  }
                 }
-              }, (ws: Workspace): string => {
-                // Same-key rows are not re-rendered, so every mutable field the
-                // row shows has to be part of the key.
-                return ws.id + ':' + (ws.isSelected ? 's' : '') + (ws.isPinned ? 'p' : '') +
-                  ws.unreadCount + ':' + ws.lastActivityAt + ':' + ws.title + ':' + ws.preview;
-              })
+              }, (item: WorkspaceSection): string => this.sectionKey(item))
             }
             .width('100%')
             .scrollBar(BarState.Off)

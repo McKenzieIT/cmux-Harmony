@@ -94,6 +94,8 @@
     { "name": "ws_mark_read", "value": "Mark as read" },
     { "name": "ws_mark_unread", "value": "Mark as unread" },
     { "name": "home_loading", "value": "Loading…" },
+    { "name": "home_group_collapse", "value": "Collapse group" },
+    { "name": "home_group_expand", "value": "Expand group" },
     { "name": "feed_revise_hint", "value": "What to change — sent to the agent as the reason" }
   ]
 }

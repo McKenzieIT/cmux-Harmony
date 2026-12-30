@@ -993,11 +993,14 @@ const WIDE = [
   const SECTION_GROUP = 'group';
   const SECTION_WORKSPACE = 'workspace';
 
+  /** Stands in for a header's anchor when the Mac does not list it: nothing to show or open. */
+  const NO_WORKSPACE = {
+    id: '', title: '', isSelected: false, isPinned: false, hasUnread: false, unreadCount: 0,
+    lastActivityAt: 0, preview: '', currentDirectory: '', groupId: '', terminals: []
+  };
+
   /** What a row is called: its title, or its directory when it has none. */
   function displayName(ws) {
-    if (!ws) {
-      return '';
-    }
     return ws.title !== '' ? ws.title : ws.currentDirectory;
   }
 
@@ -1057,14 +1060,13 @@ const WIDE = [
       if (g === null) {
         out.push({ kind: SECTION_WORKSPACE, group: null, ws: ws, collapsed: false, unreadCount: ws.unreadCount, showDirectory: false });
         return;
-      }
-      if (firstAt.get(g.id) !== i) {
+      }      if (firstAt.get(g.id) !== i) {
         // Shown with the group, at the group's own position.
         return;
       }
       const isCollapsed = collapsed.has(g.id) ? collapsed.get(g.id) === true : g.isCollapsed;
       const members = [];
-      let anchor = null;
+      let anchor = NO_WORKSPACE;
       let total = 0;
       list.forEach((m, j) => {
         if (groupByRow[j] !== g) {
@@ -1078,15 +1080,15 @@ const WIDE = [
       });
       out.push({
         kind: SECTION_GROUP, group: g, ws: anchor, collapsed: isCollapsed,
-        unreadCount: isCollapsed ? total : (anchor === null ? 0 : anchor.unreadCount), showDirectory: false
+        unreadCount: isCollapsed ? total : anchor.unreadCount, showDirectory: false
       });
       if (isCollapsed) {
         return;
       }
       // The anchor has no row of its own: the header is its line.
       for (const m of members) {
-        if (m !== anchor) {
-          out.push({ kind: SECTION_WORKSPACE, group: null, ws: m, collapsed: false, unreadCount: m.unreadCount, showDirectory: false });
+        if (m.id !== anchor.id) {
+          out.push({ kind: SECTION_WORKSPACE, group: g, ws: m, collapsed: false, unreadCount: m.unreadCount, showDirectory: false });
         }
       }
     });
@@ -1101,7 +1103,7 @@ const WIDE = [
       }
     }
     for (const s of out) {
-      if (s.kind === SECTION_WORKSPACE && s.ws !== null) {
+      if (s.kind === SECTION_WORKSPACE) {
         s.showDirectory = (counts.get(displayName(s.ws)) || 0) > 1;
       }
     }
@@ -1380,6 +1382,7 @@ const WIDE = [
     SECTION_WORKSPACE: SECTION_WORKSPACE,
     projectWorkspaceSections: projectWorkspaceSections,
     lastPathSegment: lastPathSegment,
+    NO_WORKSPACE: NO_WORKSPACE,
     parseHash: parseHash,
     isReadOnlyMethod: isReadOnlyMethod,
     describeError: describeError,

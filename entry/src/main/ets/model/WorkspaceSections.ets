@@ -13,10 +13,10 @@ export const SECTION_WORKSPACE: string = 'workspace';
 export interface WorkspaceSection {
   /** SECTION_GROUP or SECTION_WORKSPACE. */
   kind: string;
-  /** The group of a header; null for a row. */
+  /** The group of a header, and of a member row (which is indented under it); null for an ungrouped row. */
   group: WorkspaceGroup | null;
-  /** The row's workspace; for a header its anchor, null when the Mac lists none. */
-  ws: Workspace | null;
+  /** The row's workspace; for a header its anchor — NO_WORKSPACE when the Mac lists none. */
+  ws: Workspace;
   /** Headers only: whether this phone keeps the group collapsed. */
   collapsed: boolean;
   /** The badge of the line: a header's anchor when expanded, the whole group's when collapsed. */
@@ -25,11 +25,23 @@ export interface WorkspaceSection {
   showDirectory: boolean;
 }
 
+/** Stands in for a header's anchor when the Mac does not list it: nothing to show or open. */
+export const NO_WORKSPACE: Workspace = {
+  id: '',
+  title: '',
+  isSelected: false,
+  isPinned: false,
+  hasUnread: false,
+  unreadCount: 0,
+  lastActivityAt: 0,
+  preview: '',
+  currentDirectory: '',
+  groupId: '',
+  terminals: []
+};
+
 /** What a row is called: its title, or its directory when it has none. */
-function displayName(ws: Workspace | null): string {
-  if (ws === null) {
-    return '';
-  }
+function displayName(ws: Workspace): string {
   return ws.title !== '' ? ws.title : ws.currentDirectory;
 }
 
@@ -44,10 +56,10 @@ export function lastPathSegment(path: string): string {
   return segment !== '' ? segment : p;
 }
 
-function row(ws: Workspace): WorkspaceSection {
+function row(ws: Workspace, group: WorkspaceGroup | null): WorkspaceSection {
   const section: WorkspaceSection = {
     kind: SECTION_WORKSPACE,
-    group: null,
+    group: group,
     ws: ws,
     collapsed: false,
     unreadCount: ws.unreadCount,
@@ -56,7 +68,7 @@ function row(ws: Workspace): WorkspaceSection {
   return section;
 }
 
-function header(group: WorkspaceGroup, anchor: Workspace | null, collapsed: boolean, unread: number): WorkspaceSection {
+function header(group: WorkspaceGroup, anchor: Workspace, collapsed: boolean, unread: number): WorkspaceSection {
   const section: WorkspaceSection = {
     kind: SECTION_GROUP,
     group: group,
@@ -122,7 +134,7 @@ export function projectWorkspaceSections(workspaces: Workspace[], groups: Worksp
     const ws = workspaces[i];
     const g = groupByRow[i];
     if (g === null) {
-      out.push(row(ws));
+      out.push(row(ws, null));
       continue;
     }
     if (firstAt.get(g.id) !== i) {
@@ -131,7 +143,7 @@ export function projectWorkspaceSections(workspaces: Workspace[], groups: Worksp
     }
     const isCollapsed = collapsed.has(g.id) ? collapsed.get(g.id) === true : g.isCollapsed;
     const members: Workspace[] = [];
-    let anchor: Workspace | null = null;
+    let anchor: Workspace = NO_WORKSPACE;
     let total = 0;
     for (let j = 0; j < workspaces.length; j++) {
       if (groupByRow[j] !== g) {
@@ -144,14 +156,14 @@ export function projectWorkspaceSections(workspaces: Workspace[], groups: Worksp
         anchor = m;
       }
     }
-    out.push(header(g, anchor, isCollapsed, isCollapsed ? total : (anchor === null ? 0 : anchor.unreadCount)));
+    out.push(header(g, anchor, isCollapsed, isCollapsed ? total : anchor.unreadCount));
     if (isCollapsed) {
       continue;
     }
     // The anchor has no row of its own: the header is its line.
     for (const m of members) {
-      if (m !== anchor) {
-        out.push(row(m));
+      if (m.id !== anchor.id) {
+        out.push(row(m, g));
       }
     }
   }
@@ -166,7 +178,7 @@ export function projectWorkspaceSections(workspaces: Workspace[], groups: Worksp
     }
   }
   for (const s of out) {
-    if (s.kind === SECTION_WORKSPACE && s.ws !== null) {
+    if (s.kind === SECTION_WORKSPACE) {
       s.showDirectory = (counts.get(displayName(s.ws)) ?? 0) > 1;
     }
   }

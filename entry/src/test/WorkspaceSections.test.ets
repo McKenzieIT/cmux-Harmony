@@ -2,6 +2,7 @@ import { describe, expect, it } from '@ohos/hypium';
 import { Workspace, WorkspaceGroup } from '../main/ets/model/CmuxProtocol';
 import {
   lastPathSegment,
+  NO_WORKSPACE,
   projectWorkspaceSections,
   SECTION_GROUP,
   WorkspaceSection
@@ -73,7 +74,8 @@ export default function workspaceSectionsTest() {
       if (sections[0].group !== null) {
         expect(sections[0].group.name).assertEqual('工作');
       }
-      expect(sections[1].group === null).assertTrue();
+      // A member row knows its group, to be indented under the header.
+      expect(sections[1].group !== null && sections[1].group.name === '工作').assertTrue();
       expect(sections[1].ws !== null && sections[1].ws.id === 'm1').assertTrue();
       // The same group with the anchor first: same lines.
       const anchored = projectWorkspaceSections(
@@ -91,7 +93,10 @@ export default function workspaceSectionsTest() {
     it('leavesUngroupedRowsWhereTheMacHasThemBetweenGroups', 0, () => {
       const groups: WorkspaceGroup[] = [grp('g1', '工作', 'a1', ['a1', 'm1']), grp('g2', '工具', 'b1', ['b1'])];
       const list: Workspace[] = [ws('a1', 'a1', 'g1'), ws('m1', 'm1', 'g1'), ws('u1', 'u1'), ws('b1', 'b1', 'g2'), ws('u2', 'u2')];
-      expect(outline(projectWorkspaceSections(list, groups, NONE))).assertEqual('[工作+] m1 u1 [工具+] u2');
+      const sections = projectWorkspaceSections(list, groups, NONE);
+      expect(outline(sections)).assertEqual('[工作+] m1 u1 [工具+] u2');
+      expect(sections[1].group !== null && sections[1].group.name === '工作').assertTrue();
+      expect(sections[2].group === null).assertTrue();
       // No local reordering: a pinned ungrouped row behind an unpinned group stays behind it.
       const pinned: Workspace[] = [ws('a1', 'a1', 'g1'), ws('u1', 'u1', '', 0, true)];
       expect(outline(projectWorkspaceSections(pinned, groups, NONE))).assertEqual('[工作+] u1');
@@ -154,7 +159,8 @@ export default function workspaceSectionsTest() {
       const groups: WorkspaceGroup[] = [grp('g1', '工作', 'gone', ['gone', 'm1'])];
       const sections = projectWorkspaceSections([ws('m1', 'm1', 'g1', 4)], groups, NONE);
       expect(outline(sections)).assertEqual('[工作+] m1');
-      expect(sections[0].ws === null).assertTrue();
+      // The header then has nothing to show or open: an empty stand-in, not a null to guard.
+      expect(sections[0].ws === NO_WORKSPACE).assertTrue();
       expect(sections[0].unreadCount).assertEqual(0);
       const collapsed: Map<string, boolean> = new Map<string, boolean>();
       collapsed.set('g1', true);

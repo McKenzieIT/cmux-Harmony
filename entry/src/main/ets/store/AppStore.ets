@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { Log } from '../common/Logger';
 import { CmuxApi } from '../core/cmux/CmuxApi';
 import { ConnState, CmuxConnection, RpcResult, UpstreamState } from '../core/cmux/CmuxConnection';
+import { GroupCollapseStore } from '../core/GroupCollapseStore';
 import { PairingInfo } from '../core/pairing/PairingLink';
 import { PairingStore } from '../core/pairing/PairingStore';
 import { PeriodicPoller } from '../core/Poller';
@@ -14,8 +15,10 @@ import {
   FeedItem,
   HostStatus,
   primaryTerminal,
-  Workspace
+  Workspace,
+  WorkspaceGroup
 } from '../model/CmuxProtocol';
+import { projectWorkspaceSections, WorkspaceSection } from '../model/WorkspaceSections';
 
 const WORKSPACE_IDLE_MS: number = 10000;
 const FEED_POLL_MS: number = 1500;
@@ -57,7 +60,10 @@ export class AppStore {
     hostStatus: null
   };
   @Trace host: HostStatus | null = null;
+  /** In the Mac's order (mobile.workspace.list), pinned rows already in front; never reordered here. */
   @Trace workspaces: Workspace[] = [];
+  /** The list as it is shown: group headers and rows, projected from workspaces and groups. */
+  @Trace sections: WorkspaceSection[] = [];
   /** False until the first workspace list answer arrived, so loading and empty look different. */
   @Trace workspacesLoaded: boolean = false;
   @Trace feed: FeedItem[] = [];
@@ -89,6 +95,13 @@ export class AppStore {
   private refreshedAt: number = 0;
   /** The terminal last seen per workspace; reopening goes back to it (the official app does too). */
   private lastSurfaceByWorkspace: Map<string, string> = new Map<string, string>();
+  private groups: WorkspaceGroup[] = [];
+  /**
+   * Which groups this phone keeps collapsed, by group id. Local state: the
+   * Mac's is_collapsed seeds a group the first time it is seen, then this
+   * decides, and nothing goes back to the Mac.
+   */
+  private collapsed: Map<string, boolean> = new Map<string, boolean>();
 
   constructor() {
     this.conn.onState = (state: ConnState, detail: string): void => {
@@ -157,6 +170,7 @@ export class AppStore {
     this.fontSize = display.fontSize;
     this.fitWidth = display.fitWidth;
     this.phoneWidth = display.phoneWidth;
+    this.collapsed = GroupCollapseStore.load(context);
     const saved = await PairingStore.load(context);
     this.pairing = saved;
     if (saved !== null) {
@@ -234,6 +248,10 @@ export class AppStore {
     await PairingStore.clear(context);
     this.pairing = null;
     this.workspaces = [];
+    this.groups = [];
+    this.sections = [];
+    this.collapsed = new Map<string, boolean>();
+    await GroupCollapseStore.clear(context);
     this.workspacesLoaded = false;
     this.feed = [];
     this.host = null;
@@ -274,7 +292,10 @@ export class AppStore {
     const res = await this.api.workspaceList();
     if (res.ok && res.result !== null) {
       const list = decodeWorkspaceList(res.result);
-      this.workspaces = pinnedFirst(list.workspaces);
+      this.workspaces = list.workspaces;
+      this.groups = list.groups;
+      this.seedCollapsed(list.groups);
+      this.sections = projectWorkspaceSections(list.workspaces, list.groups, this.collapsed);
       if (list.hostStatus !== null) {
         this.host = list.hostStatus;
       }
@@ -284,6 +305,39 @@ export class AppStore {
       // e.g. method_not_found on a cmux that predates the mobile verbs
       this.lastError = describeError(res);
     }
+  }
+
+  /** The first time a group is seen, the Mac's collapse state is what this phone starts with. */
+  private seedCollapsed(groups: WorkspaceGroup[]): void {
+    let fresh = false;
+    for (const g of groups) {
+      if (g.id !== '' && !g.isEmpty && !this.collapsed.has(g.id)) {
+        this.collapsed.set(g.id, g.isCollapsed);
+        fresh = true;
+      }
+    }
+    if (fresh) {
+      this.persistCollapsed();
+    }
+  }
+
+  private persistCollapsed(): void {
+    if (this.context !== null) {
+      GroupCollapseStore.save(this.context, this.collapsed);
+    }
+  }
+
+  /**
+   * Collapses or expands a group on this phone only. Nothing is sent to the
+   * Mac, so a read-only pairing may do it too.
+   */
+  toggleGroup(groupId: string): void {
+    if (groupId === '') {
+      return;
+    }
+    this.collapsed.set(groupId, !(this.collapsed.get(groupId) === true));
+    this.persistCollapsed();
+    this.sections = projectWorkspaceSections(this.workspaces, this.groups, this.collapsed);
   }
 
   async refreshFeed(): Promise<void> {
@@ -550,24 +604,6 @@ export class AppStore {
 }
 
 const appStore: AppStore = new AppStore();
-
-/**
- * The official client shows pinned workspaces first and keeps the Mac's order
- * for the rest. Two passes instead of a comparator: order within each group
- * is preserved by construction.
- */
-function pinnedFirst(list: Workspace[]): Workspace[] {
-  const pinned: Workspace[] = [];
-  const rest: Workspace[] = [];
-  for (const ws of list) {
-    if (ws.isPinned) {
-      pinned.push(ws);
-    } else {
-      rest.push(ws);
-    }
-  }
-  return pinned.concat(rest);
-}
 
 export function describeError(res: RpcResult): string {
   if (res.error === null) {

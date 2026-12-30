@@ -1,5 +1,6 @@
 import { Workspace } from '../model/CmuxProtocol';
 import { relativeTime, truncate } from '../common/Format';
+import { lastPathSegment } from '../model/WorkspaceSections';
 
 const EMPTY_WORKSPACE: Workspace = {
   id: '',
@@ -15,10 +16,21 @@ const EMPTY_WORKSPACE: Workspace = {
   terminals: []
 };
 
-/** One workspace in the list: title, preview, activity time and unread badge. */
+/** Member rows indent by this much, so they line up under their group header's name. */
+const MEMBER_INDENT: number = 40;
+
+/**
+ * One workspace in the list: title, preview, activity time and unread badge.
+ * A member of a group is indented under the group's header; a row whose name
+ * repeats in the list shows its directory too, to tell it from the others.
+ */
 @ComponentV2
 export struct WorkspaceRow {
   @Param ws: Workspace = EMPTY_WORKSPACE;
+  /** Whether the row belongs to a group (and is indented under its header). */
+  @Param member: boolean = false;
+  /** Whether the directory is shown under the title, because the name repeats. */
+  @Param showDirectory: boolean = false;
   /** Whether the ⋯ menu is offered; the parent decides from the capabilities. */
   @Param menuEnabled: boolean = false;
   @Event onTap: () => void = (): void => {
@@ -46,6 +58,13 @@ export struct WorkspaceRow {
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .alignItems(VerticalAlign.Center)
+        if (this.showDirectory && this.ws.currentDirectory !== '') {
+          Text(lastPathSegment(this.ws.currentDirectory))
+            .fontSize(11)
+            .fontColor($r('app.color.text_secondary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
         if (this.ws.preview !== '') {
           Text(this.ws.preview)
             .fontSize(12)
@@ -87,7 +106,7 @@ export struct WorkspaceRow {
         .fontColor($r('app.color.text_secondary'))
     }
     .width('100%')
-    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+    .padding({ left: this.member ? MEMBER_INDENT : 16, right: 16, top: 12, bottom: 12 })
     .backgroundColor($r('app.color.surface'))
     .alignItems(VerticalAlign.Center)
     .onClick(() => {

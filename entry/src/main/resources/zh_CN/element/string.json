@@ -94,6 +94,8 @@
     { "name": "ws_mark_read", "value": "标为已读" },
     { "name": "ws_mark_unread", "value": "标为未读" },
     { "name": "home_loading", "value": "正在加载…" },
+    { "name": "home_group_collapse", "value": "收起分组" },
+    { "name": "home_group_expand", "value": "展开分组" },
     { "name": "feed_revise_hint", "value": "要修改的地方，会作为原因发给 agent" }
   ]
 }

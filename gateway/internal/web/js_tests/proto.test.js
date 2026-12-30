@@ -254,7 +254,7 @@ test('projectWorkspaceSections keeps the Mac order; the header is the anchor\'s 
   assert.deepEqual(outline(sections), ['[工作+]', 'm1', 'm2']);
   assert.equal(sections[0].ws.id, 'a1');
   assert.equal(sections[0].group.name, '工作');
-  assert.equal(sections[1].group, null);
+  assert.equal(sections[1].group.name, '工作'); // a member row knows its group, to be indented under the header
   assert.equal(sections[1].ws.id, 'm1');
   // The same group with the anchor first: same lines.
   assert.deepEqual(outline(P.projectWorkspaceSections([ws('a1', 'a1', { groupId: 'g1' }), ws('m1', 'm1', { groupId: 'g1' }), ws('m2', 'm2', { groupId: 'g1' })], groups, NONE)), ['[工作+]', 'm1', 'm2']);
@@ -270,7 +270,10 @@ test('projectWorkspaceSections hides empty groups and never resolves their place
 test('projectWorkspaceSections leaves ungrouped rows where the Mac has them, between groups', () => {
   const groups = [grp('g1', '工作', 'a1', ['a1', 'm1']), grp('g2', '工具', 'b1', ['b1'])];
   const list = [ws('a1', 'a1', { groupId: 'g1' }), ws('m1', 'm1', { groupId: 'g1' }), ws('u1', 'u1'), ws('b1', 'b1', { groupId: 'g2' }), ws('u2', 'u2')];
-  assert.deepEqual(outline(P.projectWorkspaceSections(list, groups, NONE)), ['[工作+]', 'm1', 'u1', '[工具+]', 'u2']);
+  const sections = P.projectWorkspaceSections(list, groups, NONE);
+  assert.deepEqual(outline(sections), ['[工作+]', 'm1', 'u1', '[工具+]', 'u2']);
+  assert.equal(sections[1].group.name, '工作');
+  assert.equal(sections[2].group, null); // an ungrouped row
   // No local reordering: a pinned ungrouped row behind an unpinned group stays behind it.
   const pinned = [ws('a1', 'a1', { groupId: 'g1' }), ws('u1', 'u1', { isPinned: true })];
   assert.deepEqual(outline(P.projectWorkspaceSections(pinned, groups, NONE)), ['[工作+]', 'u1']);
@@ -328,7 +331,8 @@ test('projectWorkspaceSections still heads a group whose anchor the Mac does not
   const groups = [grp('g1', '工作', 'gone', ['gone', 'm1'])];
   const sections = P.projectWorkspaceSections([ws('m1', 'm1', { groupId: 'g1', unreadCount: 4 })], groups, NONE);
   assert.deepEqual(outline(sections), ['[工作+]', 'm1']);
-  assert.equal(sections[0].ws, null);
+  // The header then has nothing to show or open: an empty stand-in, not a null to guard.
+  assert.equal(sections[0].ws, P.NO_WORKSPACE);
   assert.equal(sections[0].unreadCount, 0);
   assert.equal(P.projectWorkspaceSections([ws('m1', 'm1', { groupId: 'g1', unreadCount: 4 })], groups, new Map([['g1', true]]))[0].unreadCount, 4);
 });
