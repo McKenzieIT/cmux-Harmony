@@ -133,6 +133,8 @@
 
 其它 `kind`（`toolUse`、`toolResult`、`userPrompt`、`assistantMessage`、`sessionStart`、`sessionEnd`、`stop`、`todos`）是遥测。**回复成功本地接口返回 `{"delivered":true}`**（`{"status":…, "item_id", "decision"}` 是手机数据面的形状）；参数缺失或非法 → `invalid_params`；**不查注册表**，过期或未知的 `request_id` 也返回 ok。**新的待处理项不会通过事件流通知**（`feed.changed` 只在官方通道），所以 App 轮询 `feed.list`。
 
+**条目只由真实 agent 经 cmux 的 hook 产生**（`cmux hooks feed --source <agent>`）；本地 socket 没有注入条目的方法。能从手机回复的三种都来自 Claude Code（权限请求、AskUserQuestion、ExitPlanMode；hook 由 cmux 的 wrapper 注入），Codex 在普通 TUI 下只有遥测、不出可回复的卡片。hook 最多等约 120 秒，超时回 `{}`、agent 退回自己终端里的提示——卡片出现后要尽快回复（来源：cmux 的 `docs/feed.md`，2026-12-30 读）。
+
 ### `events.stream`
 `{"method":"events.stream","params":{"after_seq":0,"names":[],"categories":[],"include_heartbeats":true}}`。同一条连接随后变成事件流：先一条 `ack`，再重放保留的事件，然后是实时事件，每 15 s 一个心跳。
 

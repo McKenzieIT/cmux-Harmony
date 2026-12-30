@@ -1,6 +1,6 @@
 # 真实 cmux 连接测试清单
 
-对着用户 Mac 上真实的 cmux 做连接测试时照着这份清单走。它分两步：**只读**那一步随时可以做，不会改变 Mac 上的任何东西；**写操作**那一步会在 Mac 上新建、改名、关闭工作区、向终端发输入，必须用户在场、并由用户指定一个可以随便动的工作区（通常是新建一个测试工作区）。每一步写清操作、预期、怎么确认、怎么恢复。
+对着用户 Mac 上真实的 cmux 做连接测试时照着这份清单走。它分两步：**只读**那一步随时可以做，不会改变 Mac 上的任何东西；**写操作**那一步会在 Mac 上新建、改名、关闭工作区、向终端发输入，必须用户在场。写操作只碰两个工作区（2026-12-30 用户定）：Mac 上现有的 **cmux-Harmony 工作区**（在 cmux-Harmony 分组下）只做可逆的事——置顶、改名、打开、回复审批；其余全部在从手机新建的 **「cmux-Harmony 测试」**里做——输入、按键、粘贴、分屏、按手机宽度、关闭。别的工作区一律不动（只读步骤里打开看不算动）。每一步写清操作、预期、怎么确认、怎么恢复。
 
 参数与返回形状以 `docs/protocol.md` 为准（2026-12-29 对照 cmux v0.65.2.2 源码与真实 Mac 核对过；`research/write-method-shapes`、`research/feed-item-shapes` 分支有逐项对照表）。
 
@@ -10,7 +10,8 @@
 - [ ] cmux：设置 → Automation → Socket control mode = **Automation mode**。
 - [ ] 这台电脑与 Mac 在同一局域网；手机（或模拟器）也能到达 Mac。
 - [ ] 先跑只读探针，确认链路和形状：`CMUX_HARMONY_HOST=<mac> CMUX_HARMONY_PORT=9477 CMUX_HARMONY_TOKEN=<令牌> node tools/live-probe.js --seconds 15 --capture /tmp/capture.json`，结尾必须是 `no problems`。把 capture 过一遍原生解码器：`node tools/run-native-tests.js --capture /tmp/capture.json`。**capture 含真实终端内容，看完即删。**
-- [ ] 用户决定写操作用哪个工作区（见票「连接测试时可以动哪个工作区、按什么顺序做哪些写操作」）。没有指定就只做第 1 步。
+- [ ] 写操作只碰 cmux-Harmony 工作区和临时新建的「cmux-Harmony 测试」（见上文）。Mac 上当天不方便动 cmux-Harmony 工作区，就只做第 1 步。
+- [ ] 审批三项（2.11–2.13）要 cmux-Harmony 工作区里有一个**在 cmux 终端里启动的 Claude Code 会话**，权限模式不是 bypass：可回复的卡片只来自 Claude Code 的 hook（由 cmux 的 wrapper 注入）；Codex 等在普通 TUI 下只产生遥测，不出可回复的卡片（经 `cmux codex-teams` 启动的除外）。
 - [ ] 网关以 debug 级别运行，出问题时日志才有细节：`cmux-harmony-gateway run --log-level debug`。
 
 ## 1. 只读（不改 Mac 上的任何东西）
@@ -31,25 +32,41 @@
 | 1.10 | App 留在前台，重启 Mac 上的网关（Ctrl-C 再 `run`；不碰 cmux） | 1 s 内显示"未连接，正在重试"，之后按退避重试（1 s 起、最长 15 s）；网关回来后**不用碰 App**，下一次重试就连上（模拟器上约 5 s）。这是 2026-12-30 修掉的"连接失败只报 error 不报 close、卡死在连接中"的路径，要在真机对真实网关再确认一次 | hilog（`websocket error` → `reconnect attempt failed` → 连上） |
 | 1.11 | 打开一个**分屏的工作区**（多个终端），用「切换终端」切到另一个终端；再从一张审批卡进入 | 手机显示切过去的那个终端；**Mac 上的焦点不变**（切换只是换一个 `surface_id` 去 replay）；从审批卡进入打开的是该卡所属的终端 | 截图；Mac 屏幕前后对比 |
 
-## 2. 写操作（用户在场；只动用户指定的工作区）
+## 2. 写操作（用户在场；只动 cmux-Harmony 工作区和临时新建的「cmux-Harmony 测试」）
 
-按风险从低到高。每一步做完在 Mac 上确认后再做下一步。
+按风险从低到高，按工作区分成三段：先在 cmux-Harmony 工作区做可逆的三件事，再在新建的测试工作区里做所有会留下痕迹的事，最后回到 cmux-Harmony 工作区回复审批。每一步做完在 Mac 上确认后再做下一步。
+
+### 2A. cmux-Harmony 工作区：置顶、改名、打开（从手机做，都是可逆的）
 
 | # | 操作（从手机） | 预期 | Mac 侧确认 | 恢复 |
 | --- | --- | --- | --- | --- |
-| 2.1 | 在指定工作区的 ⋯ 菜单里置顶 → 取消置顶 | 列表里置顶标签出现/消失，行随 Mac 侧栏移到置顶层再回来（客户端不再本地重排，等事件触发的刷新）；网关日志里 `workspace.action` 返回 `{action, workspace_id, workspace_ref, …}` | 侧栏置顶状态与位置变化 | 已是原状 |
-| 2.2 | 重命名为「cmux-Harmony 测试」 | 标题更新；事件流推来 `workspace.renamed` | 侧栏标题 | 改回原名 |
-| 2.3 | 打开指定工作区 | **Mac 上选中它**（`workspace.select`；只读模式下不会） | 侧栏选中 | 打开原来选中的工作区 |
-| 2.4 | 新建工作区「cmux-Harmony 测试」（不聚焦） | 列表末尾出现；返回 8 个字段（`workspace_id`、`surface_id`、各 `*_ref`），没有 `title` | 侧栏出现新工作区，焦点不变 | 2.8 关闭 |
+| 2.1 | 在 cmux-Harmony 工作区的 ⋯ 菜单里置顶 → 取消置顶 | 列表里置顶标签出现/消失，行随 Mac 侧栏移到置顶层再回来（客户端不再本地重排，等事件触发的刷新）；网关日志里 `workspace.action` 返回 `{action, workspace_id, workspace_ref, …}`。它是分组的锚点工作区时，变化体现在分组头上；是成员时体现在它那一行 | 侧栏置顶状态与位置变化 | 已是原状 |
+| 2.2 | 重命名为「cmux-Harmony 测试」 | 标题更新；事件流推来 `workspace.renamed` | 侧栏标题 | 确认后**立刻改回原名**（2.4 要新建一个同名的工作区，别让列表里同时出现两个） |
+| 2.3 | 打开 cmux-Harmony 工作区 | **Mac 上选中它**（`workspace.select`；只读模式下不会） | 侧栏选中 | 结束时把选中切回用户原来的工作区（第 4 节） |
+
+### 2B. 「cmux-Harmony 测试」：新建、输入、分屏、关闭
+
+| # | 操作（从手机） | 预期 | Mac 侧确认 | 恢复 |
+| --- | --- | --- | --- | --- |
+| 2.4 | 新建工作区「cmux-Harmony 测试」（不聚焦） | 列表末尾出现，不属于任何分组（两端建工作区不带 `group_id`）；返回 8 个字段（`workspace_id`、`surface_id`、各 `*_ref`），没有 `title` | 侧栏末尾出现新工作区，焦点不变 | 2.10 关闭 |
 | 2.5 | 在新工作区的终端页输入 `echo hello from harmony` 并发送 | 返回 `{delivery, submitted: true, terminal_seq}`；终端显示该行和输出 | Mac 上该终端出现命令与输出 | — |
 | 2.6 | 按键：↑、Ctrl-C、Esc、Tab | 返回 `{workspace_id, surface_id, queued, terminal_seq}`；终端行为与在 Mac 上按键一致（↑ 调出上一条命令，Ctrl-C 换新提示符） | 终端画面 | — |
 | 2.7 | 「仅粘贴」一段多行文字，不提交 | `submitted: false`，文字留在输入行 | 终端上出现文字但未执行 | Ctrl-C |
-| 2.8 | 关闭「cmux-Harmony 测试」 | 列表里消失；返回 `{window_id, window_ref, workspace_id, workspace_ref}` | 侧栏消失 | — |
-| 2.9 | 审批：用户在指定工作区里让 agent 执行一个需要批准的命令（例如会写文件的 Bash） | 手机审批页在 1.5 s 内出现权限请求（`tool_name`、`tool_input` JSON 文本）；点「允许一次」或「拒绝」；返回 `{"delivered":true}`，卡片消失 | Mac 上 agent 继续/被拒 | — |
-| 2.10 | 提问：让 agent 问一个单选/多选问题 | 卡片显示问题与选项；选择后提交；返回 `{"delivered":true}` | agent 收到回答 | — |
-| 2.11 | 退出计划：让 agent 进入计划模式并给出计划 | 卡片显示 `plan_summary`；选一个模式；返回 `{"delivered":true}`，**不带空 `feedback`** | agent 按该模式继续 | — |
-| 2.12 | 在分屏工作区里切到**非聚焦**的那个终端，输入 `echo split from harmony` 并发送 | 返回 `{delivery, submitted: true, terminal_seq}`；文字发到那个终端，不是聚焦的那个 | 对应的 pane 出现该行，聚焦的 pane 不变 | — |
-| 2.13 | 在分屏工作区的一个 pane 上打开「按手机宽度」 | 手机上整行可见；Mac 上那个 pane 被 cmux 标出边框、按手机宽度重排；关掉后约 5 秒恢复原来的尺寸与换行（分屏布局里的行为只在源码里看过，没实测） | pane 的边框出现又消失 | 关掉开关，等 5 秒 |
+| 2.8 | 用户在 Mac 上把「cmux-Harmony 测试」分屏（两端有了「新建终端」之后也可以从手机分，顺便验证它）。然后从手机用「切换终端」切到**非聚焦**的那个终端，输入 `echo split from harmony` 并发送 | 返回 `{delivery, submitted: true, terminal_seq}`；文字发到那个终端，不是聚焦的那个 | 对应的 pane 出现该行，聚焦的 pane 不变 | — |
+| 2.9 | 在分屏的一个 pane 上打开「按手机宽度」 | 手机上整行可见；Mac 上那个 pane 被 cmux 标出边框、按手机宽度重排；关掉后约 5 秒恢复原来的尺寸与换行（分屏布局里的行为只在源码里看过，没实测） | pane 的边框出现又消失 | 关掉开关，等 5 秒 |
+| 2.10 | 关闭「cmux-Harmony 测试」 | 列表里消失；返回 `{window_id, window_ref, workspace_id, workspace_ref}` | 侧栏消失 | — |
+
+### 2C. cmux-Harmony 工作区：回复审批（用户在 Mac 上发一条提示词）
+
+用户把 cmux-Harmony 工作区里的 Claude Code 会话切到计划模式，发一条提示词，连出三张卡：「给我一个计划：先用 AskUserQuestion 问我一个单选题，然后运行 `touch /tmp/cmux-harmony-test`」。命令要换成这个会话**没有放行过**的，权限卡才会出。三张卡出现的先后由 agent 决定（计划模式下它可能先问再给计划），照出现的顺序回。
+
+| # | 操作 | 预期 | Mac 侧确认 | 恢复 |
+| --- | --- | --- | --- | --- |
+| 2.11 | 退出计划：agent 给出计划时 | 卡片显示 `plan_summary`；选 `manual`；返回 `{"delivered":true}`，**不带空 `feedback`** | agent 按该模式继续 | 会话的模式若被改动，测完切回 |
+| 2.12 | 提问：agent 问单选题时 | 卡片显示问题与选项；选择后提交；返回 `{"delivered":true}` | agent 收到回答 | — |
+| 2.13 | 权限：agent 要运行那条命令时 | 手机审批页在 1.5 s 内出现权限请求（`tool_name`、`tool_input` JSON 文本）；点「允许一次」或「拒绝」；返回 `{"delivered":true}`，卡片消失 | Mac 上 agent 继续/被拒；允许时 `/tmp/cmux-harmony-test` 出现 | 删掉那个文件 |
+
+**每张卡出现后约 120 秒内回复。** cmux 的 hook 最多等这么久，超时它回 `{}`，agent 退回自己终端里的提示。万一超时了，记下这时卡片的 `status`。
 
 ## 3. 出问题时抓什么
 
@@ -61,7 +78,7 @@
 
 ## 4. 结束
 
-- [ ] 恢复：取消置顶、改回原名、关闭测试工作区、把 Mac 的选中切回用户原来的工作区。
+- [ ] 恢复：取消置顶、改回原名、关闭测试工作区、删掉 `/tmp/cmux-harmony-test`、把 Mac 的选中切回用户原来的工作区。
 - [ ] 删除所有 capture 文件。
-- [ ] 把结果（哪一步通过、哪一步失败、抓到的帧）写进票「连接测试时可以动哪个工作区、按什么顺序做哪些写操作」的评论里，并更新 README 的状态表。
+- [ ] 把结果（哪一步通过、哪一步失败、抓到的帧）写进下一张图（真实 Mac 的连接测试）的票里，并更新 README 的状态表。
 - [ ] 如果令牌在过程中出现在截图或日志里，`cmux-harmony-gateway token --rotate` 换一个，重新配对。
