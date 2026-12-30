@@ -61,12 +61,12 @@
 | `surface_id` 或 `terminal_id` | 目标终端（`terminals[].id`） |
 | `workspace_id` | 可选 |
 | `anchor` | `"screen"`（实时屏幕，不随 Mac 滚动，需要 `terminal.render_grid.screen_anchor.v1`）或 `"viewport"`（镜像 Mac 的滚动位置，默认） |
-| `max_scrollback_rows` | **轮询时必须发 `0`**（实测见下）：限制回答里的回滚历史行数 |
+| `max_scrollback_rows` | **轮询时必须发 `0`**（实测见下）：回答里带多少行屏幕上方的回滚历史。`anchor: "screen"` 时是**最新的 N 行**（旧→新，放在 `scrollback_spans`）；省略时默认 4000，上限 20000（v0.65.2.2 `MobileTerminalScrollbackPreference.swift`） |
 | `client_id` + `viewport_columns` + `viewport_rows` (+ `device_kind`、`device_name`) | 可选的视口上报，**会参与共享尺寸协商**（改变 Mac 上终端的大小）。没有视口时**整体省略这些字段**（官方客户端如此；不要发空串和 0） |
 
 返回 `surface_id`、`workspace_id`、`render_grid`、`columns`、`rows`、`seq`（实测 0）、`host_elapsed_ms`（Mac 侧抓取耗时），另有兜底的 `data_b64`（原始字节尾部）和 `snapshot_data_b64`；带 `client_id` 时才有 `size_state` 和 `self_participant_id`。可重试的错误：`viewport_transition`（终端正在改变大小）。**`ok: true` 但没有 `render_grid`**（实测）：终端暂时没有活动 surface（`is_ready: false`，例如工作区正在恢复），客户端应显示"未就绪"并稍后再试，而不是当作错误。
 
-**实测的代价（2026-12-29，真实 Mac）**：不带 `max_scrollback_rows` 时 cmux 把整个回滚缓冲都放进 `scrollback_spans`（上限 4000 行，实测一个终端 1.5 MB、Mac 主线程同步抓取 144 ms、往返 474 ms）；带 `max_scrollback_rows: 0` 只返回屏幕内容（同一终端 29 KB、6 ms、往返 23 ms），小 52 倍。客户端不绘制回滚历史，所以每次轮询都带 0；以后做"回看历史"时按需用 `mobile.terminal.scroll` + `max_scrollback_rows`（上限 600）。
+**实测的代价（2026-12-29，真实 Mac）**：不带 `max_scrollback_rows` 时 cmux 把整个回滚缓冲都放进 `scrollback_spans`（上限 4000 行，实测一个终端 1.5 MB、Mac 主线程同步抓取 144 ms、往返 474 ms）；带 `max_scrollback_rows: 0` 只返回屏幕内容（同一终端 29 KB、6 ms、往返 23 ms），小 52 倍。客户端不绘制回滚历史，所以每次轮询都带 0。以后做"回看历史"时按需再发一次 `mobile.terminal.replay`，带 `anchor: "screen"` + `max_scrollback_rows: N`：返回屏幕上方最新的 N 行，纯只读、不动 Mac（v0.65.2.2 源码注释写明这条路径就是给手机的本地回看用的；按手机宽度重排时历史行也跟着重排）。**不要用 `mobile.terminal.scroll` 取历史**：它会让 Mac 上的真实视口滚动（`ghostty_surface_mouse_scroll`），Mac 用户看得见，只读配对下也会被拦；它应答里附带的 `render_grid` 预取上限 600 行，与 replay 无关。
 
 `render_grid`（格式 `cmux.render-grid.v1`，实测字段；`scrollback_spans` 仅在不限行数时出现）：
 
@@ -150,11 +150,11 @@
 
 ## 4. 可用但尚未使用
 
-`workspace.move_to_window / reorder`、`workspace.action` 的其余动作（`set_description`、`set_color`、`move_up`…）、`workspace.group.*`（见上）、`workspace.todo.*`、`workspace.status.*`、`notification.list / mark_read / dismiss`、`mobile.terminal.scroll / viewport / mouse`。这些对应路线图里的阶段 4。
+`workspace.move_to_window / reorder`、`workspace.action` 的其余动作（`set_description`、`set_color`、`move_up`…）、`workspace.group.*`（见上）、`workspace.todo.*`、`workspace.status.*`、`notification.list / mark_read / dismiss`、`mobile.terminal.scroll`（滚动 Mac 上的真实视口，不是取历史的方式）/ `viewport` / `mouse`。这些对应路线图里的阶段 4。
 
 ## 5. 版本与错误码
 
-- `mobile.*` 方法从 cmux v0.64 起出现在本地接口上；以上内容在 `v0.65.2.2` 逐项核对过，并与 2026-12-29 的真实 Mac 一致（工作区形状、分组、回滚上限 4000 行都与该 tag 的源码吻合；本地接口不报告版本号，无法直接读到 Mac 上的版本）。
+- `mobile.*` 方法从 cmux v0.64 起出现在本地接口上；以上内容在 `v0.65.2.2` 逐项核对过，并与 2026-12-29 的真实 Mac 一致（工作区形状、分组、replay 省略行数时的默认深度 4000 行都与该 tag 的源码吻合；本地接口不报告版本号，无法直接读到 Mac 上的版本）。
 - 未知方法返回 `method_not_found`（实测），客户端对 `feed.list` 的这一错误码做了兼容。信封是 `{"id","ok", result | error{code,message,data?}}`（`data` 为 nil 时整个省略）。写路径上常见的错误码：`invalid_params`、`not_found`、`unavailable`、`busy`、`input_queue_full`、`surface_unavailable`、`process_exited`、`protected`、`confirmation_required`、`already_completed`、`internal_error`；密码模式的握手失败是 `auth_unconfigured` / `auth_failed`（`unauthorized` / `account_mismatch` 只出现在手机数据面的授权失败）。
 - **cmux 2.0（cmux-next）不兼容**：Swift CLI 被删除，旧命令和 `mobile.*` 都不是 2.0 的接口，2.0 的应用控制接口改用 resource API（`cmux.protocol/2`）。跟进 2.0 需要单独写一个适配层。
 
