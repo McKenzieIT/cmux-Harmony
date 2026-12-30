@@ -1,6 +1,7 @@
 package cmuxtest
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -299,6 +300,8 @@ func NewDemo() *Demo {
 	d.On("workspace.close", d.closeWorkspace)
 	d.On("workspace.rename", d.renameWorkspace)
 	d.On("workspace.action", d.workspaceAction)
+	d.On("surface.split", d.splitSurface)
+	d.On("surface.read_text", d.readSurfaceText)
 	d.On("feed.list", func(req Request, reply ReplyFunc) { reply(true, d.feedList(req), "", "") })
 	d.On("feed.permission.reply", func(req Request, reply ReplyFunc) { d.resolve(req, reply) })
 	d.On("feed.question.reply", func(req Request, reply ReplyFunc) { d.resolve(req, reply) })
@@ -681,6 +684,114 @@ func (d *Demo) createWorkspace(req Request, reply ReplyFunc) {
 	result["surface_ref"] = fmt.Sprintf("surface:%d", d.nextRef)
 	reply(true, result, "", "")
 	d.EmitEvent("workspace.created", map[string]string{"workspace_id": id})
+}
+
+// splitSurface handles surface.split (checked against cmux v0.65.2.2,
+// ControlCommandCoordinator+Surface.swift): direction is required; surface_id
+// names the terminal to split and defaults to the workspace's focused one;
+// workspace_id picks the workspace; focus makes the new terminal the focused
+// one. The answer carries the new terminal's surface_id, which is what the
+// clients open next.
+func (d *Demo) splitSurface(req Request, reply ReplyFunc) {
+	var p struct {
+		WorkspaceID string `json:"workspace_id"`
+		SurfaceID   string `json:"surface_id"`
+		Direction   string `json:"direction"`
+		Focus       bool   `json:"focus"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	switch strings.ToLower(p.Direction) {
+	case "right", "r", "left", "l", "up", "u", "down", "d":
+	default:
+		reply(false, nil, "invalid_params", "Missing or invalid direction (left|right|up|down)")
+		return
+	}
+	d.mu.Lock()
+	var ws *demoWorkspace
+	for _, candidate := range d.workspaces {
+		if candidate.id == p.WorkspaceID {
+			ws = candidate
+		}
+	}
+	if ws == nil {
+		d.mu.Unlock()
+		reply(false, nil, "not_found", "Workspace not found")
+		return
+	}
+	if len(ws.terminals) == 0 {
+		d.mu.Unlock()
+		reply(false, nil, "not_found", "No focused surface")
+		return
+	}
+	d.created++
+	term := &demoTerminal{
+		surfaceID: fmt.Sprintf("surf-split-%d", d.created), workspaceID: ws.id,
+		title: "zsh", heading: ws.title, body: zshBody(), ticking: true,
+	}
+	d.terminals[term.surfaceID] = term
+	ws.terminals = append(ws.terminals, term)
+	if p.Focus {
+		ws.focused = len(ws.terminals) - 1
+	}
+	d.nextRef += 2
+	result := workspaceRef(ws)
+	result["pane_id"] = fmt.Sprintf("pane-%d", d.created)
+	result["pane_ref"] = fmt.Sprintf("pane:%d", d.nextRef-1)
+	result["surface_id"] = term.surfaceID
+	result["surface_ref"] = fmt.Sprintf("surface:%d", d.nextRef)
+	result["type"] = nil
+	d.mu.Unlock()
+	reply(true, result, "", "")
+}
+
+// readSurfaceText handles surface.read_text: the terminal as plain text, one
+// line per row, in the real answer's shape ({text, base64, workspace_id,
+// surface_id, …}). The demo keeps no scrollback, so scrollback and lines
+// change nothing. The text is laid out like the grid: a span starts at its
+// column, and a wide character counts as the two cells it fills.
+func (d *Demo) readSurfaceText(req Request, reply ReplyFunc) {
+	t := d.terminal(req)
+	if t == nil {
+		reply(false, nil, "not_found", "Surface not found for the given surface_id")
+		return
+	}
+	now := time.Now()
+	d.mu.Lock()
+	cols, rows := t.size()
+	if !t.reportedAt.IsZero() && now.Sub(t.reportedAt) <= reportTTL {
+		cols, rows = t.reported.Columns, t.reported.Rows
+	}
+	spans := t.grid(now, cols, rows)
+	workspaceRefName := ""
+	for _, ws := range d.workspaces {
+		if ws.id == t.workspaceID {
+			workspaceRefName = fmt.Sprintf("workspace:%d", ws.ref)
+		}
+	}
+	d.mu.Unlock()
+	lines := make([]string, rows)
+	for _, s := range spans {
+		span := s.(map[string]any)
+		row, column := span["row"].(int), span["column"].(int)
+		if row < 0 || row >= rows {
+			continue
+		}
+		line := []rune(lines[row])
+		for demoWidth(string(line)) < column {
+			line = append(line, ' ')
+		}
+		lines[row] = string(line) + span["text"].(string)
+	}
+	for i, line := range lines {
+		lines[i] = strings.TrimRight(line, " ")
+	}
+	text := strings.Join(lines, "\n")
+	reply(true, map[string]any{
+		"text": text, "base64": base64.StdEncoding.EncodeToString([]byte(text)),
+		"workspace_id": t.workspaceID, "workspace_ref": workspaceRefName,
+		"surface_id": t.surfaceID, "surface_ref": "",
+		"window_id": "win-1", "window_ref": "window:1",
+	}, "", "")
 }
 
 // closeWorkspace handles workspace.close: the workspace and its terminals are

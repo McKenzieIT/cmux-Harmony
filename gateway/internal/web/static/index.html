@@ -52,7 +52,7 @@
 
       <section id="screen-terminal" class="screen terminal hidden">
         <div class="term-toolbar">
-          <select id="term-select" class="select hidden" aria-label="切换终端"></select>
+          <button id="term-pick" class="btn small" aria-haspopup="menu" aria-label="终端">终端</button>
           <span class="spacer"></span>
           <label id="phone-switch" class="switch"><input id="phone-toggle" type="checkbox"><span>按手机宽度</span></label>
           <button id="font-minus" class="btn small icon" aria-label="减小字号">A−</button>
@@ -99,6 +99,25 @@
       <div class="dialog-btns">
         <button id="ws-dialog-cancel" class="btn">取消</button>
         <button id="ws-dialog-ok" class="btn primary">确定</button>
+      </div>
+    </div>
+  </div>
+  <div id="term-sheet" class="overlay hidden">
+    <div class="sheet" role="menu">
+      <div class="sheet-title">终端</div>
+      <div id="term-sheet-list" class="sheet-list"></div>
+      <button id="term-new" class="btn sheet-btn">＋ 新建终端</button>
+      <button id="term-text" class="btn sheet-btn">以文本查看</button>
+      <button id="term-sheet-cancel" class="btn sheet-btn">取消</button>
+    </div>
+  </div>
+  <div id="text-dialog" class="overlay hidden">
+    <div class="dialog dialog-text">
+      <div class="dialog-title">终端文本</div>
+      <textarea id="text-body" class="text-body" readonly></textarea>
+      <div class="dialog-btns">
+        <button id="text-copy" class="btn">全部复制</button>
+        <button id="text-done" class="btn primary">完成</button>
       </div>
     </div>
   </div>

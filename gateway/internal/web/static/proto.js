@@ -925,6 +925,17 @@ const WIDE = [
       .filter((t) => t.surfaceId !== '');
   }
 
+  /**
+   * The workspace's non-terminal surfaces, from surfaces[] (mirrors
+   * decodeMacSurfaces in the native app). Terminals are left out: terminals[]
+   * already lists them, with the id replay takes.
+   */
+  function decodeMacSurfaces(value) {
+    return objects(value)
+      .map((s) => ({ surfaceId: str(s.surface_id), kind: str(s.kind), title: str(s.title) }))
+      .filter((s) => s.surfaceId !== '' && s.kind !== 'terminal');
+  }
+
   function decodeGroups(value) {
     return objects(value).map((g) => ({
       id: str(g.id),
@@ -960,7 +971,8 @@ const WIDE = [
           preview: str(w.preview),
           currentDirectory: str(w.current_directory),
           groupId: str(w.group_id),
-          terminals: decodeTerminals(w.terminals)
+          terminals: decodeTerminals(w.terminals),
+          macSurfaces: decodeMacSurfaces(w.surfaces)
         };
         if (ws.id !== '') {
           workspaces.push(ws);
@@ -969,6 +981,25 @@ const WIDE = [
       hostStatus = decodeHostStatus(rec.host_status);
     }
     return { workspaces: workspaces, groups: decodeGroups(rec === null ? null : rec.groups), hostStatus: hostStatus };
+  }
+
+  /**
+   * The terminal surface.split just created, from its answer ({surface_id,
+   * workspace_id, pane_id, …} in cmux v0.65.2.2). '' when the answer carries
+   * none, so the caller keeps the terminal it is on.
+   */
+  function decodeSplitSurface(result) {
+    const rec = asObject(result);
+    return rec === null ? '' : str(rec.surface_id);
+  }
+
+  /**
+   * The text surface.read_text returned: the visible screen as plain text,
+   * plus the scrollback the request asked for.
+   */
+  function decodeSurfaceText(result) {
+    const rec = asObject(result);
+    return rec === null ? '' : str(rec.text);
   }
 
   /** The terminal to open in a workspace: the one the Mac has focused, else the first. */
@@ -996,7 +1027,7 @@ const WIDE = [
   /** Stands in for a header's anchor when the Mac does not list it: nothing to show or open. */
   const NO_WORKSPACE = {
     id: '', title: '', isSelected: false, isPinned: false, hasUnread: false, unreadCount: 0,
-    lastActivityAt: 0, preview: '', currentDirectory: '', groupId: '', terminals: []
+    lastActivityAt: 0, preview: '', currentDirectory: '', groupId: '', terminals: [], macSurfaces: []
   };
 
   /** What a row is called: its title, or its directory when it has none. */
@@ -1240,7 +1271,7 @@ const WIDE = [
 
   // ---------------------------------------------------------------- read-only
 
-  const READ_ONLY_METHODS = ['mobile.host.status', 'mobile.workspace.list', 'feed.list'];
+  const READ_ONLY_METHODS = ['mobile.host.status', 'mobile.workspace.list', 'feed.list', 'surface.read_text'];
 
   /**
    * Whether a read-only pairing may send this request. A read-only pairing
@@ -1374,6 +1405,8 @@ const WIDE = [
     decodeReplay: decodeReplay,
     decodeHostStatus: decodeHostStatus,
     decodeWorkspaceList: decodeWorkspaceList,
+    decodeSplitSurface: decodeSplitSurface,
+    decodeSurfaceText: decodeSurfaceText,
     decodeFeedList: decodeFeedList,
     decodeEvent: decodeEvent,
     decodeGateway: decodeGateway,

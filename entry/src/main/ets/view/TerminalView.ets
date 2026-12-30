@@ -6,7 +6,7 @@ import { ApplyResult, GridModel } from '../core/terminal/GridModel';
 import { PlacedCluster, layoutSpan } from '../core/terminal/Cluster';
 import { DEFAULT_FIT, DEFAULT_FONT } from '../core/terminal/DisplayStore';
 import { PhoneGrid, ViewportReport, phoneGrid, supportsSharedSizing, viewportReport } from '../core/terminal/SharedSizing';
-import { GridStyle, Workspace, decodeReplay } from '../model/CmuxProtocol';
+import { GridStyle, Workspace, WorkspaceTerminal, decodeReplay } from '../model/CmuxProtocol';
 import { RES } from '../common/Res';
 import { AppStore, describeError } from '../store/AppStore';
 
@@ -99,6 +99,12 @@ export struct TerminalView {
   @Local loading: boolean = true;
   /** The font-size HUD shown while pinching, with a reset button (like the official app). */
   @Local fontHud: boolean = false;
+  /** The terminal menu (every terminal, new terminal, view as text), as a bottom sheet. */
+  @Local pickerOpen: boolean = false;
+  /** "View as text": the terminal as selectable text, read from the Mac on demand. */
+  @Local textOpen: boolean = false;
+  @Local textLoading: boolean = false;
+  @Local terminalText: string = '';
   /** Identifies this device's size reports to cmux. */
   private clientId: string = 'harmony-' + Math.floor(Math.random() * 0xFFFFFFFF).toString(16) +
     '-' + Date.now().toString(16);
@@ -590,11 +596,6 @@ export struct TerminalView {
     this.poller.kick();
   }
 
-  private hasSeveralTerminals(): boolean {
-    const ws = this.currentWorkspace();
-    return ws !== null && ws.terminals.length > 1;
-  }
-
   private currentWorkspace(): Workspace | null {
     for (const ws of this.store.workspaces) {
       if (ws.id === this.store.openedWorkspaceId) {
@@ -604,28 +605,214 @@ export struct TerminalView {
     return null;
   }
 
-  private pickTerminal(): void {
+  /**
+   * The name a terminal goes by in the menu. The official app shows the title
+   * the Mac sends and nothing else, so an untitled one is just "Terminal"
+   * rather than a fragment of its id.
+   */
+  private terminalLabel(t: WorkspaceTerminal): string {
+    return t.title !== '' ? t.title : RES.string('terminal_untitled');
+  }
+
+  /** Splits the workspace's focused terminal and opens the new one. */
+  private async newTerminal(): Promise<void> {
     const ws = this.currentWorkspace();
-    if (ws === null || ws.terminals.length < 2) {
+    if (ws === null) {
       return;
     }
-    const sheets: SheetInfo[] = [];
-    for (const t of ws.terminals) {
-      sheets.push({
-        title: t.title !== '' ? t.title : t.surfaceId.substring(0, 8),
-        action: (): void => this.switchSurface(t.surfaceId)
-      });
+    const surfaceId = await this.store.splitTerminal(ws.id);
+    if (surfaceId !== '') {
+      this.switchSurface(surfaceId);
     }
-    this.getUIContext().showActionSheet({
-      title: RES.string('home_terminal_picker'),
-      message: RES.string('home_terminal_picker_message'),
-      sheets: sheets,
-      confirm: {
-        value: RES.string('home_cancel'),
-        action: (): void => {
+  }
+
+  private async openTextSheet(): Promise<void> {
+    const surfaceId = this.store.openedSurfaceId;
+    if (surfaceId === '') {
+      return;
+    }
+    this.terminalText = '';
+    this.textLoading = true;
+    this.textOpen = true;
+    this.terminalText = await this.store.readSurfaceText(surfaceId);
+    this.textLoading = false;
+  }
+
+  private copyAllText(): void {
+    if (this.terminalText === '') {
+      return;
+    }
+    try {
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.terminalText);
+      pasteboard.getSystemPasteboard().setDataSync(data);
+      this.store.showToast(RES.string('terminal_text_copied'));
+    } catch (e) {
+      this.store.showToast(RES.string('terminal_text_copy_failed'));
+    }
+  }
+
+  /** One row of the terminal menu: the name, and a tick when it is the terminal on screen. */
+  @Builder
+  pickerRow(label: ResourceStr, current: boolean, action: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Row() {
+        Text(label)
+          .fontSize(15)
+          .fontColor($r('app.color.text_primary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        if (current) {
+          Text('✓')
+            .fontSize(16)
+            .fontColor($r('app.color.accent'))
         }
       }
-    });
+      .width('100%')
+      .padding({ left: 4, right: 8 })
+    }
+    .height(48)
+    .width('100%')
+    .borderRadius(12)
+    .backgroundColor($r('app.color.background'))
+    .onClick(() => {
+      action();
+    })
+  }
+
+  /**
+   * The terminal menu, shaped like the official app's picker: the terminals
+   * with the current one ticked, then "New Terminal" (a split of the
+   * workspace's focused terminal) and "View as Text".
+   */
+  @Builder
+  pickerOverlay() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor($r('app.color.scrim'))
+        .onClick(() => {
+          this.pickerOpen = false;
+        })
+      Column({ space: 8 }) {
+        Text($r('app.string.terminal_switch'))
+          .fontSize(13)
+          .fontColor($r('app.color.text_secondary'))
+          .width('100%')
+        ForEach(this.pickerTerminals(), (t: WorkspaceTerminal) => {
+          this.pickerRow(this.terminalLabel(t), t.surfaceId === this.store.openedSurfaceId, (): void => {
+            this.pickerOpen = false;
+            this.switchSurface(t.surfaceId);
+          })
+        }, (t: WorkspaceTerminal): string => t.surfaceId + '|' + t.title + '|' + (t.surfaceId === this.store.openedSurfaceId))
+        if (!this.store.readOnly) {
+          this.pickerRow($r('app.string.terminal_new'), false, (): void => {
+            this.pickerOpen = false;
+            this.newTerminal();
+          })
+        }
+        this.pickerRow($r('app.string.terminal_view_text'), false, (): void => {
+          this.pickerOpen = false;
+          this.openTextSheet();
+        })
+        this.pickerRow($r('app.string.home_cancel'), false, (): void => {
+          this.pickerOpen = false;
+        })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 16, top: 18, bottom: 20 })
+      .backgroundColor($r('app.color.surface'))
+      .borderRadius({ topLeft: 16, topRight: 16 })
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  private pickerTerminals(): WorkspaceTerminal[] {
+    const ws = this.currentWorkspace();
+    return ws === null ? [] : ws.terminals;
+  }
+
+  /** The terminal as plain text, selectable with a long press; "Copy All" takes the whole screen. */
+  @Builder
+  textOverlay() {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor($r('app.color.scrim'))
+        .onClick(() => {
+          this.textOpen = false;
+        })
+      Column({ space: 12 }) {
+        Text($r('app.string.terminal_text_title'))
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+          .width('100%')
+          .textAlign(TextAlign.Center)
+        if (this.textLoading) {
+          Column({ space: 8 }) {
+            LoadingProgress().width(28).height(28)
+            Text($r('app.string.terminal_loading'))
+              .fontSize(13)
+              .fontColor($r('app.color.text_secondary'))
+          }
+          .layoutWeight(1)
+        } else if (this.terminalText === '') {
+          Text($r('app.string.terminal_text_empty'))
+            .fontSize(13)
+            .fontColor($r('app.color.text_secondary'))
+            .layoutWeight(1)
+        } else {
+          Scroll() {
+            Text(this.terminalText)
+              .fontSize(12)
+              .fontFamily(FONT_FAMILY)
+              .fontColor($r('app.color.text_primary'))
+              .copyOption(CopyOptions.LocalDevice)
+              .width('100%')
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .scrollable(ScrollDirection.Vertical)
+          .scrollBar(BarState.Auto)
+          .backgroundColor($r('app.color.background'))
+          .borderRadius(12)
+        }
+        Row({ space: 10 }) {
+          Button($r('app.string.terminal_text_copy_all'), { type: ButtonType.Capsule })
+            .height(40)
+            .fontSize(14)
+            .fontColor($r('app.color.text_primary'))
+            .backgroundColor($r('app.color.background'))
+            .layoutWeight(1)
+            .enabled(this.terminalText !== '')
+            .onClick(() => {
+              this.copyAllText();
+            })
+          Button($r('app.string.terminal_text_done'), { type: ButtonType.Capsule })
+            .height(40)
+            .fontSize(14)
+            .fontColor($r('app.color.on_accent'))
+            .backgroundColor($r('app.color.accent'))
+            .layoutWeight(1)
+            .onClick(() => {
+              this.textOpen = false;
+            })
+        }
+        .width('100%')
+      }
+      .width('92%')
+      .height('80%')
+      .padding(16)
+      .backgroundColor($r('app.color.surface'))
+      .borderRadius(16)
+    }
+    .width('100%')
+    .height('100%')
   }
 
   private switchSurface(surfaceId: string): void {
@@ -707,196 +894,207 @@ export struct TerminalView {
 
   build() {
     NavDestination() {
-      Column() {
-        // Wraps onto a second line on a narrow phone instead of cutting the last switch off.
-        Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-          Button($r('app.string.terminal_switch'))
-            .fontSize(12)
-            .height(32)
-            .enabled(this.hasSeveralTerminals())
-            .fontColor($r('app.color.text_primary'))
-            .backgroundColor($r('app.color.background'))
-            .margin({ right: 8 })
-            .onClick(() => {
-              this.pickTerminal();
-            })
-          if (!this.store.readOnly) {
-            // The whole label is the tap target; the switch itself lets taps through.
+      Stack({ alignContent: Alignment.Bottom }) {
+        Column() {
+          // Wraps onto a second line on a narrow phone instead of cutting the last switch off.
+          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+            Button($r('app.string.terminal_switch'))
+              .fontSize(12)
+              .height(32)
+              .fontColor($r('app.color.text_primary'))
+              .backgroundColor($r('app.color.background'))
+              .margin({ right: 8 })
+              .onClick(() => {
+                // Always on, like the official app's picker: it also holds
+                // "New Terminal" and "View as Text" for a one-terminal workspace.
+                this.pickerOpen = true;
+              })
+            if (!this.store.readOnly) {
+              // The whole label is the tap target; the switch itself lets taps through.
+              Row({ space: 4 }) {
+                Text($r('app.string.terminal_phone_width'))
+                  .fontSize(12)
+                  .fontColor($r('app.color.text_secondary'))
+                Toggle({ type: ToggleType.Switch, isOn: this.store.phoneWidth })
+                  .selectedColor($r('app.color.accent'))
+                  .hitTestBehavior(HitTestMode.None)
+                  .onChange((on: boolean) => {
+                    if (on !== this.store.phoneWidth) {
+                      this.setPhoneWidth(on);
+                    }
+                  })
+              }
+              .alignItems(VerticalAlign.Center)
+              .margin({ right: 8 })
+              .onClick(() => {
+                this.setPhoneWidth(!this.store.phoneWidth);
+              })
+            }
+            Button('A−')
+              .fontSize(14)
+              .height(32)
+              .width(44)
+              .padding({ left: 6, right: 6 })
+              .fontColor($r('app.color.text_primary'))
+              .backgroundColor($r('app.color.background'))
+              .margin({ right: 8 })
+              .onClick(() => {
+                this.stepFont(-1);
+              })
+            Button('A+')
+              .fontSize(14)
+              .height(32)
+              .width(44)
+              .padding({ left: 6, right: 6 })
+              .fontColor($r('app.color.text_primary'))
+              .backgroundColor($r('app.color.background'))
+              .margin({ right: 8 })
+              .onClick(() => {
+                this.stepFont(1);
+              })
             Row({ space: 4 }) {
-              Text($r('app.string.terminal_phone_width'))
+              Text($r('app.string.terminal_fit_width'))
                 .fontSize(12)
                 .fontColor($r('app.color.text_secondary'))
-              Toggle({ type: ToggleType.Switch, isOn: this.store.phoneWidth })
+              Toggle({ type: ToggleType.Switch, isOn: this.store.fitWidth })
                 .selectedColor($r('app.color.accent'))
                 .hitTestBehavior(HitTestMode.None)
                 .onChange((on: boolean) => {
-                  if (on !== this.store.phoneWidth) {
-                    this.setPhoneWidth(on);
+                  // Fires when the switch follows a programmatic change; the Row handles taps.
+                  if (on !== this.store.fitWidth) {
+                    this.store.fitWidth = on;
+                    this.store.persistDisplay();
+                    this.relayout();
                   }
                 })
             }
             .alignItems(VerticalAlign.Center)
-            .margin({ right: 8 })
             .onClick(() => {
-              this.setPhoneWidth(!this.store.phoneWidth);
+              this.store.fitWidth = !this.store.fitWidth;
+              this.store.persistDisplay();
+              this.relayout();
             })
-          }
-          Button('A−')
-            .fontSize(14)
-            .height(32)
-            .width(44)
-            .padding({ left: 6, right: 6 })
-            .fontColor($r('app.color.text_primary'))
-            .backgroundColor($r('app.color.background'))
-            .margin({ right: 8 })
-            .onClick(() => {
-              this.stepFont(-1);
-            })
-          Button('A+')
-            .fontSize(14)
-            .height(32)
-            .width(44)
-            .padding({ left: 6, right: 6 })
-            .fontColor($r('app.color.text_primary'))
-            .backgroundColor($r('app.color.background'))
-            .margin({ right: 8 })
-            .onClick(() => {
-              this.stepFont(1);
-            })
-          Row({ space: 4 }) {
-            Text($r('app.string.terminal_fit_width'))
-              .fontSize(12)
-              .fontColor($r('app.color.text_secondary'))
-            Toggle({ type: ToggleType.Switch, isOn: this.store.fitWidth })
-              .selectedColor($r('app.color.accent'))
-              .hitTestBehavior(HitTestMode.None)
-              .onChange((on: boolean) => {
-                // Fires when the switch follows a programmatic change; the Row handles taps.
-                if (on !== this.store.fitWidth) {
-                  this.store.fitWidth = on;
-                  this.store.persistDisplay();
-                  this.relayout();
-                }
-              })
-          }
-          .alignItems(VerticalAlign.Center)
-          .onClick(() => {
-            this.store.fitWidth = !this.store.fitWidth;
-            this.store.persistDisplay();
-            this.relayout();
-          })
-        }
-        .width('100%')
-        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-
-        Stack({ alignContent: Alignment.Center }) {
-          Scroll(this.scroller) {
-            // Created once its size is known (1x1 is only the placeholder), so
-            // the canvas never has to grow from nothing.
-            if (this.canvasW > 1) {
-              Canvas(this.ctx)
-                .width(this.canvasW)
-                .height(this.canvasH)
-                .onReady(() => {
-                  this.draw();
-                })
-                .onAreaChange((_oldValue: Area, newValue: Area) => {
-                  this.checkCanvasSize(Number(newValue.width), Number(newValue.height));
-                })
-            }
           }
           .width('100%')
-          .height('100%')
-          .scrollable(ScrollDirection.FREE)
-          .scrollBar(BarState.Auto)
-          .padding({ left: EDGE_PAD, right: EDGE_PAD })
-          .onAreaChange((oldValue: Area, newValue: Area) => {
-            const w = Number(newValue.width);
-            const h = Number(newValue.height);
-            // Judged on the scroll offset and the height still on record: once
-            // the view is shorter, the same offset no longer shows the end.
-            const heightChanged = h > 0 && h !== this.viewH;
-            const stick = heightChanged && this.showsEnd(this.viewH);
-            const widthChanged = w > 0 && w !== this.viewW;
-            if (w > 0) {
-              this.viewW = w;
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+  
+          Stack({ alignContent: Alignment.Center }) {
+            Scroll(this.scroller) {
+              // Created once its size is known (1x1 is only the placeholder), so
+              // the canvas never has to grow from nothing.
+              if (this.canvasW > 1) {
+                Canvas(this.ctx)
+                  .width(this.canvasW)
+                  .height(this.canvasH)
+                  .onReady(() => {
+                    this.draw();
+                  })
+                  .onAreaChange((_oldValue: Area, newValue: Area) => {
+                    this.checkCanvasSize(Number(newValue.width), Number(newValue.height));
+                  })
+              }
             }
-            if (h > 0) {
-              this.viewH = h;
-            }
-            if (stick) {
-              // The soft keyboard opened or closed: keep the end of the terminal in view.
-              this.scrollToEnd();
-            }
-            if (widthChanged && this.store.fitWidth) {
-              this.relayout();
-            } else if ((widthChanged || heightChanged) && this.phoneWidthActive() && !this.model.isEmpty()) {
-              // The view changed shape, so the reported grid should follow it.
-              this.loading = true;
-              this.poller.kick();
-            }
-          })
-          .gesture(
-            PinchGesture({ fingers: 2, distance: 1 })
-              .onActionStart(() => {
-                this.pinchScale = 1;
-              })
-              .onActionUpdate((event: GestureEvent) => {
-                this.onPinch(event.scale);
-              })
-          )
-          if (this.loading) {
-            Column({ space: 8 }) {
-              LoadingProgress().width(28).height(28)
-              Text($r('app.string.terminal_loading'))
-                .fontSize(13)
-                .fontColor(FALLBACK_FG)
-            }
-          } else if (this.status !== '') {
-            Text(this.status)
-              .fontSize(12)
-              .fontColor($r('app.color.text_primary'))
-              .backgroundColor($r('app.color.surface'))
-              .borderRadius(6)
-              .padding(8)
-              .maxLines(3)
-          }
-          if (this.fontHud) {
-            // A centered readout while zooming, with a way back to the default.
-            // Separate from the loading/status overlay: phone-width zoom goes
-            // through a loading round, and the HUD should survive it.
-            Column({ space: 8 }) {
-              Text(RES.string('terminal_font_hud', this.store.fontSize))
-                .fontSize(14)
-                .fontColor($r('app.color.text_primary'))
-                .backgroundColor($r('app.color.surface'))
-                .borderRadius(8)
-                .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-              Button($r('app.string.terminal_font_reset'), { type: ButtonType.Capsule })
-                .height(30)
+            .width('100%')
+            .height('100%')
+            .scrollable(ScrollDirection.FREE)
+            .scrollBar(BarState.Auto)
+            .padding({ left: EDGE_PAD, right: EDGE_PAD })
+            .onAreaChange((oldValue: Area, newValue: Area) => {
+              const w = Number(newValue.width);
+              const h = Number(newValue.height);
+              // Judged on the scroll offset and the height still on record: once
+              // the view is shorter, the same offset no longer shows the end.
+              const heightChanged = h > 0 && h !== this.viewH;
+              const stick = heightChanged && this.showsEnd(this.viewH);
+              const widthChanged = w > 0 && w !== this.viewW;
+              if (w > 0) {
+                this.viewW = w;
+              }
+              if (h > 0) {
+                this.viewH = h;
+              }
+              if (stick) {
+                // The soft keyboard opened or closed: keep the end of the terminal in view.
+                this.scrollToEnd();
+              }
+              if (widthChanged && this.store.fitWidth) {
+                this.relayout();
+              } else if ((widthChanged || heightChanged) && this.phoneWidthActive() && !this.model.isEmpty()) {
+                // The view changed shape, so the reported grid should follow it.
+                this.loading = true;
+                this.poller.kick();
+              }
+            })
+            .gesture(
+              PinchGesture({ fingers: 2, distance: 1 })
+                .onActionStart(() => {
+                  this.pinchScale = 1;
+                })
+                .onActionUpdate((event: GestureEvent) => {
+                  this.onPinch(event.scale);
+                })
+            )
+            if (this.loading) {
+              Column({ space: 8 }) {
+                LoadingProgress().width(28).height(28)
+                Text($r('app.string.terminal_loading'))
+                  .fontSize(13)
+                  .fontColor(FALLBACK_FG)
+              }
+            } else if (this.status !== '') {
+              Text(this.status)
                 .fontSize(12)
                 .fontColor($r('app.color.text_primary'))
                 .backgroundColor($r('app.color.surface'))
-                .onClick(() => {
-                  this.resetFont();
-                })
+                .borderRadius(6)
+                .padding(8)
+                .maxLines(3)
             }
+            if (this.fontHud) {
+              // A centered readout while zooming, with a way back to the default.
+              // Separate from the loading/status overlay: phone-width zoom goes
+              // through a loading round, and the HUD should survive it.
+              Column({ space: 8 }) {
+                Text(RES.string('terminal_font_hud', this.store.fontSize))
+                  .fontSize(14)
+                  .fontColor($r('app.color.text_primary'))
+                  .backgroundColor($r('app.color.surface'))
+                  .borderRadius(8)
+                  .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                Button($r('app.string.terminal_font_reset'), { type: ButtonType.Capsule })
+                  .height(30)
+                  .fontSize(12)
+                  .fontColor($r('app.color.text_primary'))
+                  .backgroundColor($r('app.color.surface'))
+                  .onClick(() => {
+                    this.resetFont();
+                  })
+              }
+            }
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .backgroundColor(FALLBACK_BG)
+  
+          if (this.store.readOnly) {
+            // A read-only pairing watches: no keys, no input, nothing leaves the phone.
+            Text($r('app.string.terminal_read_only'))
+              .fontSize(12)
+              .fontColor($r('app.color.text_secondary'))
+              .width('100%')
+              .padding({ left: 12, right: 12, top: 12, bottom: 12 })
+              .backgroundColor($r('app.color.surface'))
+          } else {
+            this.inputBars()
           }
         }
         .width('100%')
-        .layoutWeight(1)
-        .backgroundColor(FALLBACK_BG)
-
-        if (this.store.readOnly) {
-          // A read-only pairing watches: no keys, no input, nothing leaves the phone.
-          Text($r('app.string.terminal_read_only'))
-            .fontSize(12)
-            .fontColor($r('app.color.text_secondary'))
-            .width('100%')
-            .padding({ left: 12, right: 12, top: 12, bottom: 12 })
-            .backgroundColor($r('app.color.surface'))
-        } else {
-          this.inputBars()
+        .height('100%')
+        if (this.pickerOpen) {
+          this.pickerOverlay()
+        }
+        if (this.textOpen) {
+          this.textOverlay()
         }
       }
       .width('100%')

@@ -11,6 +11,8 @@ import {
   CmuxEvent,
   decodeFeedList,
   decodeHostStatus,
+  decodeSplitSurface,
+  decodeSurfaceText,
   decodeWorkspaceList,
   FeedItem,
   HostStatus,
@@ -452,6 +454,31 @@ export class AppStore {
       this.showToast(describeError(res));
     }
     return res.ok;
+  }
+
+  /**
+   * Splits the workspace's focused terminal and refreshes the list, so the new
+   * terminal can be opened at once. Resolves with its surface id, or '' when
+   * cmux did not make one (the reason is shown as a toast).
+   */
+  async splitTerminal(workspaceId: string): Promise<string> {
+    const res = await this.api.splitSurface(workspaceId, 'right');
+    if (!res.ok) {
+      this.showToast(describeError(res));
+      return '';
+    }
+    await this.refreshWorkspaces();
+    return decodeSplitSurface(res.result);
+  }
+
+  /** The terminal as plain text for "view as text"; '' when the read failed. */
+  async readSurfaceText(surfaceId: string): Promise<string> {
+    const res = await this.api.readSurfaceText(surfaceId);
+    if (!res.ok) {
+      this.showToast(describeError(res));
+      return '';
+    }
+    return decodeSurfaceText(res.result);
   }
 
   /** Sends text as a bracketed paste; with submit the agent gets a return key too. */

@@ -13,7 +13,8 @@ const EMPTY_WORKSPACE: Workspace = {
   preview: '',
   currentDirectory: '',
   groupId: '',
-  terminals: []
+  terminals: [],
+  macSurfaces: []
 };
 
 /** Member rows indent by this much, so they line up under their group header's name. */

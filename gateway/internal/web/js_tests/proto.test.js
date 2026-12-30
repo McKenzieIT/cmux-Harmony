@@ -175,8 +175,11 @@ test('decodeWorkspaceList reads the shape the local socket really sends', () => 
   assert.equal(r.workspaces[0].preview, '');
   assert.deepEqual(r.workspaces[0].terminals.map((t) => t.surfaceId), ['s0', 's1']);
   assert.equal(r.workspaces[0].terminals[1].isFocused, true);
+  // Only the non-terminal surfaces are kept: terminals[] already has the rest.
+  assert.deepEqual(r.workspaces[0].macSurfaces, [{ surfaceId: 'b1', kind: 'browser', title: 'docs' }]);
   assert.equal(r.workspaces[1].groupId, '');
   assert.equal(r.workspaces[1].terminals.length, 0);
+  assert.deepEqual(r.workspaces[1].macSurfaces, []);
   assert.equal(r.groups.length, 1);
   assert.equal(r.groups[0].name, 'cmux-Harmony');
   assert.equal(r.hostStatus, null);
@@ -194,8 +197,23 @@ test('primaryTerminal prefers the focused terminal', () => {
 });
 
 test('decodeWorkspaceList still reads a host_status when one is sent', () => {
-  const r = P.decodeWorkspaceList(JSON.parse(`{"workspaces":[],"host_status":{"mac_display_name":"Studio","capabilities":["terminal.render_grid.v1"]}}`));
+  const r = P.decodeWorkspaceList(JSON.parse(`{"workspaces":[],"host_status":{"mac_display_name":"Studio","capabilities":["terminal.replay.v1"]}}`));
   assert.equal(r.hostStatus.macDisplayName, 'Studio');
+});
+
+test('the new terminal comes out of a split, the text out of a read', () => {
+  // surface.split's answer as cmux v0.65.2.2 writes it.
+  const split = P.decodeSplitSurface({
+    window_id: '3F2A9C1E', window_ref: 'window:1', workspace_id: 'w1', workspace_ref: 'workspace:3',
+    pane_id: 'p1', pane_ref: 'pane:2', surface_id: 's9', surface_ref: 'surface:4', type: null
+  });
+  assert.equal(split, 's9');
+  assert.equal(P.decodeSplitSurface({ workspace_id: 'w1' }), '');
+  assert.equal(P.decodeSplitSurface(null), '');
+  // surface.read_text answers the text and a base64 copy of the same bytes.
+  assert.equal(P.decodeSurfaceText({ text: '$ ls\nREADME.md\n$ ', base64: 'JCBscw==', surface_id: 's1' }), '$ ls\nREADME.md\n$ ');
+  assert.equal(P.decodeSurfaceText({ text: '' }), '');
+  assert.equal(P.decodeSurfaceText(null), '');
 });
 
 test('decodeWorkspaceList reads every field of groups[] as a real cmux sends them', () => {
@@ -415,7 +433,10 @@ test('a read-only pairing may only send what changes nothing', () => {
   assert.equal(P.isReadOnlyMethod('mobile.terminal.replay', { surface_id: 's1', anchor: 'screen', max_scrollback_rows: 0 }), true);
   assert.equal(P.isReadOnlyMethod('mobile.terminal.replay', null), true);
   assert.equal(P.isReadOnlyMethod('mobile.terminal.replay', { surface_id: 's1', client_id: 'phone-1', viewport_columns: 60, viewport_rows: 30 }), false);
+  // Reading a terminal as text changes nothing.
+  assert.equal(P.isReadOnlyMethod('surface.read_text', { surface_id: 's1' }), true);
   for (const m of ['workspace.select', 'workspace.action', 'workspace.create', 'workspace.close', 'workspace.rename',
+    'surface.split', 'surface.focus',
     'mobile.terminal.input', 'mobile.terminal.paste', 'mobile.terminal.scroll',
     'feed.permission.reply', 'feed.question.reply', 'feed.exit_plan.reply', 'some.future.method']) {
     assert.equal(P.isReadOnlyMethod(m, {}), false, m);

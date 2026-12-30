@@ -71,6 +71,16 @@ interface WorkspaceActionParams {
   action: string;
 }
 
+interface SurfaceSplitParams {
+  workspace_id: string;
+  direction: string;
+  focus: boolean;
+}
+
+interface SurfaceIdParams {
+  surface_id: string;
+}
+
 /**
  * Typed wrappers for the cmux control-socket methods this app uses. Everything
  * goes through the gateway, which relays to the Mac untouched.
@@ -189,5 +199,25 @@ export class CmuxApi {
   workspaceAction(workspaceId: string, action: string): Promise<RpcResult> {
     const params: WorkspaceActionParams = { workspace_id: workspaceId, action: action };
     return this.conn.request('workspace.action', params);
+  }
+
+  /**
+   * Splits the workspace's focused terminal (right by default, like the
+   * official app's New Terminal) and returns the new terminal's surface_id.
+   * Without focus the Mac keeps its own selection; the phone switches on its own.
+   */
+  splitSurface(workspaceId: string, direction: string): Promise<RpcResult> {
+    const params: SurfaceSplitParams = { workspace_id: workspaceId, direction: direction, focus: false };
+    return this.conn.request('surface.split', params);
+  }
+
+  /**
+   * Reads a terminal as plain text. A read, so a read-only pairing may send it;
+   * cmux rate-limits it (a burst of 9, then one per 100 ms), which suits a
+   * one-off "view as text".
+   */
+  readSurfaceText(surfaceId: string): Promise<RpcResult> {
+    const params: SurfaceIdParams = { surface_id: surfaceId };
+    return this.conn.request('surface.read_text', params);
   }
 }

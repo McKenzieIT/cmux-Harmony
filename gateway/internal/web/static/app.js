@@ -89,6 +89,10 @@
     hoursAgo: '小时前',
     daysAgo: '天前',
     inactive: '不活跃',
+    terminalUntitled: '终端',
+    textLoading: '正在读取…',
+    copied: '已复制',
+    copyFailed: '复制失败',
     kinds: { permissionRequest: '权限请求', question: '提问', exitPlan: '退出计划模式' },
     modes: {
       once: '允许一次', always: '始终允许', all: '全部允许', deny: '拒绝',
@@ -1006,7 +1010,7 @@
     } else if (state.screen === 'feed') {
       renderFeed();
     } else if (state.screen === 'terminal') {
-      renderTerminalSelect();
+      renderTermSheet();
     }
     applyReadOnlyUI();
   }
@@ -1109,21 +1113,105 @@
     return line;
   }
 
-  function renderTerminalSelect() {
+  /**
+   * The terminal menu, shaped like the official app's picker: every terminal
+   * with the one on screen ticked, then "New Terminal" and "View as Text". The
+   * title is the one the Mac sends; an untitled terminal is just "Terminal".
+   */
+  function renderTermSheet() {
     const ws = currentWorkspace();
-    const select = $('term-select');
-    const several = ws !== null && ws.terminals.length > 1;
-    select.classList.toggle('hidden', !several);
-    select.textContent = '';
-    if (!several) {
+    const list = $('term-sheet-list');
+    list.textContent = '';
+    for (const t of ws === null ? [] : ws.terminals) {
+      const row = el('button', 'term-row');
+      row.type = 'button';
+      row.setAttribute('role', 'menuitem');
+      row.appendChild(el('span', 'name', t.title !== '' ? t.title : TEXT.terminalUntitled));
+      if (t.surfaceId === state.opened.surfaceId) {
+        row.appendChild(el('span', 'tick', '✓'));
+      }
+      row.addEventListener('click', () => {
+        closeTermSheet();
+        switchTerminal(t.surfaceId);
+      });
+      list.appendChild(row);
+    }
+    // A split changes the Mac, so a read-only pairing does not offer it.
+    $('term-new').classList.toggle('hidden', state.readOnly);
+  }
+
+  function openTermSheet() {
+    renderTermSheet();
+    $('term-sheet').classList.remove('hidden');
+  }
+
+  function closeTermSheet() {
+    $('term-sheet').classList.add('hidden');
+  }
+
+  function switchTerminal(surfaceId) {
+    if (surfaceId === state.opened.surfaceId) {
       return;
     }
-    for (const t of ws.terminals) {
-      const option = el('option', '', t.title !== '' ? t.title : t.surfaceId.substring(0, 8));
-      option.value = t.surfaceId;
-      select.appendChild(option);
+    state.opened.surfaceId = surfaceId;
+    resetTerminal();
+    term.poller.kick();
+  }
+
+  /** New Terminal: a split of the workspace's focused terminal; the phone opens the new one, the Mac keeps its selection. */
+  async function newTerminal() {
+    const ws = currentWorkspace();
+    if (ws === null) {
+      return;
     }
-    select.value = state.opened.surfaceId;
+    if (!ready()) {
+      toast(TEXT.disconnected);
+      return;
+    }
+    const res = await conn.request('surface.split', { workspace_id: ws.id, direction: 'right', focus: false });
+    if (!res.ok) {
+      toast(P.describeError(res));
+      return;
+    }
+    await refreshWorkspaces();
+    const surfaceId = P.decodeSplitSurface(res.result);
+    if (surfaceId !== '') {
+      switchTerminal(surfaceId);
+    }
+  }
+
+  /** View as Text: the terminal as selectable text, read from the Mac once. */
+  async function openTextDialog() {
+    if (state.opened.surfaceId === '') {
+      toast(TEXT.noSurface);
+      return;
+    }
+    if (!ready()) {
+      toast(TEXT.disconnected);
+      return;
+    }
+    const body = $('text-body');
+    body.value = TEXT.textLoading;
+    $('text-dialog').classList.remove('hidden');
+    const res = await conn.request('surface.read_text', { surface_id: state.opened.surfaceId });
+    body.value = res.ok ? P.decodeSurfaceText(res.result) : P.describeError(res);
+  }
+
+  async function copyAllText() {
+    const body = $('text-body');
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(body.value);
+      } else {
+        // Without the async clipboard API: select the text and let the system copy it.
+        body.focus();
+        body.select();
+        document.execCommand('copy');
+      }
+      toast(TEXT.copied);
+    } catch (e) {
+      toast(TEXT.copyFailed);
+    }
   }
 
   function renderFeed() {
@@ -1815,10 +1903,24 @@
         toast('这个 cmux 不支持按手机宽度显示，需要 0.65 或更新版本');
       }
     });
-    $('term-select').addEventListener('change', (ev) => {
-      state.opened.surfaceId = ev.target.value;
-      resetTerminal();
-      term.poller.kick();
+    $('term-pick').addEventListener('click', openTermSheet);
+    $('term-sheet-cancel').addEventListener('click', closeTermSheet);
+    $('term-sheet').addEventListener('click', (ev) => {
+      if (ev.target === $('term-sheet')) {
+        closeTermSheet();
+      }
+    });
+    $('term-new').addEventListener('click', async () => {
+      closeTermSheet();
+      await newTerminal();
+    });
+    $('term-text').addEventListener('click', async () => {
+      closeTermSheet();
+      await openTextDialog();
+    });
+    $('text-copy').addEventListener('click', copyAllText);
+    $('text-done').addEventListener('click', () => {
+      $('text-dialog').classList.add('hidden');
     });
 
     // Pause networking while the page is hidden; resume when it comes back.

@@ -37,7 +37,8 @@ export const NO_WORKSPACE: Workspace = {
   preview: '',
   currentDirectory: '',
   groupId: '',
-  terminals: []
+  terminals: [],
+  macSurfaces: []
 };
 
 /** What a row is called: its title, or its directory when it has none. */

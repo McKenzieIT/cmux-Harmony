@@ -5,6 +5,8 @@ import {
   decodeEvent,
   decodeFeedList,
   decodeReplay,
+  decodeSplitSurface,
+  decodeSurfaceText,
   decodeWorkspaceList,
   FEED_KIND_PERMISSION,
   FEED_KIND_QUESTION,
@@ -112,8 +114,14 @@ export default function protocolTest() {
       expect(result.workspaces[0].terminals[0].surfaceId).assertEqual('s0');
       expect(result.workspaces[0].terminals[1].surfaceId).assertEqual('s1');
       expect(result.workspaces[0].terminals[1].isFocused).assertTrue();
+      // Only the non-terminal surfaces are kept: terminals[] already has the rest.
+      expect(result.workspaces[0].macSurfaces.length).assertEqual(1);
+      expect(result.workspaces[0].macSurfaces[0].surfaceId).assertEqual('b1');
+      expect(result.workspaces[0].macSurfaces[0].kind).assertEqual('browser');
+      expect(result.workspaces[0].macSurfaces[0].title).assertEqual('docs');
       expect(result.workspaces[1].groupId).assertEqual('');
       expect(result.workspaces[1].terminals.length).assertEqual(0);
+      expect(result.workspaces[1].macSurfaces.length).assertEqual(0);
       // Groups in the shape cmux v0.65.2.2 sends (TerminalController+MobileWorkspaceList.swift):
       // an empty group's anchor id is a placeholder equal to the group id.
       expect(result.groups.length).assertEqual(2);
@@ -161,10 +169,32 @@ export default function protocolTest() {
       }
     });
 
+    it('readsTheNewTerminalFromASplitAndTheTextOfARead', 0, () => {
+      // surface.split's answer as cmux v0.65.2.2 writes it (ControlCommandCoordinator+Surface.swift).
+      const split = decodeSplitSurface(parse(`{
+        "window_id": "3F2A9C1E-0000-4000-8000-000000000001", "window_ref": "window:1",
+        "workspace_id": "w1", "workspace_ref": "workspace:3",
+        "pane_id": "p1", "pane_ref": "pane:2", "surface_id": "s9", "surface_ref": "surface:4", "type": null
+      }`));
+      expect(split).assertEqual('s9');
+      expect(decodeSplitSurface(parse('{"workspace_id":"w1"}'))).assertEqual('');
+      expect(decodeSplitSurface(null)).assertEqual('');
+
+      // surface.read_text answers the text and a base64 copy of the same bytes.
+      const text = decodeSurfaceText(parse(`{"text":"$ ls\\nREADME.md\\n$ ","base64":"JCBscw==","workspace_id":"w1","surface_id":"s1"}`));
+      expect(text).assertEqual('$ ls\nREADME.md\n$ ');
+      expect(decodeSurfaceText(parse('{"text":""}'))).assertEqual('');
+      expect(decodeSurfaceText(null)).assertEqual('');
+    });
+
     it('aReadOnlyPairingMayOnlySendWhatChangesNothing', 0, () => {
       expect(allowsReadOnly('mobile.host.status', null)).assertTrue();
       expect(allowsReadOnly('mobile.workspace.list', null)).assertTrue();
       expect(allowsReadOnly('feed.list', parse('{"pending_only":true}'))).assertTrue();
+      // Reading a terminal as text changes nothing; a split or a focus does.
+      expect(allowsReadOnly('surface.read_text', parse('{"surface_id":"s1"}'))).assertTrue();
+      expect(allowsReadOnly('surface.split', parse('{"workspace_id":"w1","direction":"right"}'))).assertFalse();
+      expect(allowsReadOnly('surface.focus', parse('{"surface_id":"s1"}'))).assertFalse();
       expect(allowsReadOnly('gateway.status', null)).assertTrue();
       expect(allowsReadOnly('gateway.ping', null)).assertTrue();
       // The live screen is fine; a viewport report re-lays the terminal out on the Mac.

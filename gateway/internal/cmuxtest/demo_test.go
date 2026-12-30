@@ -1,6 +1,7 @@
 package cmuxtest
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -368,6 +369,72 @@ func TestDemoWorkspaceActions(t *testing.T) {
 	}
 	if ok, _, code = workspaceCall(t, closeWs, map[string]any{"workspace_id": id}); ok || code != "not_found" {
 		t.Fatalf("closing again should fail with not_found, got ok=%v code=%s", ok, code)
+	}
+}
+
+// TestDemoSplitAndReadText: the terminal menu's two actions against the demo.
+// surface.split adds a terminal to the workspace and answers its surface_id
+// (the Mac's focus untouched unless focus is set); surface.read_text answers
+// the screen as plain text whose lines are laid out like the grid, so a client
+// can show and copy it.
+func TestDemoSplitAndReadText(t *testing.T) {
+	d := NewDemo()
+	defer d.Close()
+	list := d.handlers["mobile.workspace.list"]
+	split := d.handlers["surface.split"]
+	read := d.handlers["surface.read_text"]
+
+	row := demoWorkspaceRow(t, list, "ws-db")
+	terms, _ := row["terminals"].([]any)
+	if len(terms) != 2 {
+		t.Fatalf("ws-db starts with two terminals, got %v", terms)
+	}
+	ok, res, code := workspaceCall(t, split, map[string]any{"workspace_id": "ws-db", "direction": "right", "focus": false})
+	if !ok || code != "" {
+		t.Fatalf("split failed: ok=%v code=%s", ok, code)
+	}
+	surface, _ := res["surface_id"].(string)
+	if surface == "" || res["workspace_id"] != "ws-db" || res["pane_id"] == "" {
+		t.Fatalf("split should answer the new terminal's ids, got %v", res)
+	}
+	row = demoWorkspaceRow(t, list, "ws-db")
+	terms, _ = row["terminals"].([]any)
+	if len(terms) != 3 || terms[2].(map[string]any)["id"] != surface {
+		t.Fatalf("the new terminal should join the workspace, got %v", terms)
+	}
+	// Without focus the Mac keeps its own focused terminal.
+	if terms[1].(map[string]any)["is_focused"] != true || terms[2].(map[string]any)["is_focused"] != false {
+		t.Fatalf("split without focus must not move the Mac's focus, got %v", terms)
+	}
+	if ok, _, code = workspaceCall(t, split, map[string]any{"workspace_id": "ws-db", "direction": "sideways"}); ok || code != "invalid_params" {
+		t.Fatalf("a bad direction should fail with invalid_params, got ok=%v code=%s", ok, code)
+	}
+	if ok, _, code = workspaceCall(t, split, map[string]any{"workspace_id": "ws-nope", "direction": "right"}); ok || code != "not_found" {
+		t.Fatalf("an unknown workspace should fail with not_found, got ok=%v code=%s", ok, code)
+	}
+
+	ok, res, code = workspaceCall(t, read, map[string]any{"surface_id": "surf-db"})
+	if !ok || code != "" {
+		t.Fatalf("read_text failed: ok=%v code=%s", ok, code)
+	}
+	text, _ := res["text"].(string)
+	if !strings.Contains(text, "迁移") || !strings.Contains(text, "cols × 30 rows") {
+		t.Fatalf("read_text should carry the screen's text, got:\n%s", text)
+	}
+	for i, line := range strings.Split(text, "\n") {
+		if demoWidth(line) > demoColumns {
+			t.Fatalf("line %d runs past the grid width (%d): %q", i, demoWidth(line), line)
+		}
+	}
+	decoded, err := base64.StdEncoding.DecodeString(res["base64"].(string))
+	if err != nil || string(decoded) != text {
+		t.Fatalf("base64 should be the same bytes as text, got err=%v", err)
+	}
+	if res["workspace_id"] != "ws-db" || res["surface_id"] != "surf-db" {
+		t.Fatalf("read_text should name the terminal it read, got %v", res)
+	}
+	if ok, _, code = workspaceCall(t, read, map[string]any{"surface_id": "surf-nope"}); ok || code != "not_found" {
+		t.Fatalf("an unknown surface should fail with not_found, got ok=%v code=%s", ok, code)
 	}
 }
 

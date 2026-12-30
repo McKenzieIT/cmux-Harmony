@@ -169,6 +169,17 @@ export interface WorkspaceTerminal {
   isFocused: boolean;
 }
 
+/**
+ * A surface of a workspace that is not a terminal (a browser pane, a todo
+ * list, …): the phone cannot draw it, but can ask the Mac to bring it forward.
+ */
+export interface WorkspaceSurface {
+  surfaceId: string;
+  /** terminal, browser, markdown, todo, … as the Mac names it. */
+  kind: string;
+  title: string;
+}
+
 export interface WorkspaceGroup {
   id: string;
   name: string;
@@ -197,6 +208,8 @@ export interface Workspace {
   /** Empty when the workspace is not in a group. */
   groupId: string;
   terminals: WorkspaceTerminal[];
+  /** The workspace's surfaces that are not terminals, in the Mac's order. */
+  macSurfaces: WorkspaceSurface[];
 }
 
 export interface WorkspaceListResult {
@@ -242,6 +255,29 @@ function decodeTerminals(value: Object | null | undefined): WorkspaceTerminal[] 
   return out;
 }
 
+/**
+ * The workspace's non-terminal surfaces, from surfaces[]. Terminals are left
+ * out: terminals[] already lists them, with the id replay takes.
+ */
+function decodeMacSurfaces(value: Object | null | undefined): WorkspaceSurface[] {
+  const out: WorkspaceSurface[] = [];
+  for (const s of recordList(value)) {
+    const kind: string = asString(s['kind']);
+    if (kind === 'terminal') {
+      continue;
+    }
+    const surface: WorkspaceSurface = {
+      surfaceId: asString(s['surface_id']),
+      kind: kind,
+      title: asString(s['title'])
+    };
+    if (surface.surfaceId !== '') {
+      out.push(surface);
+    }
+  }
+  return out;
+}
+
 function decodeGroups(value: Object | null | undefined): WorkspaceGroup[] {
   const out: WorkspaceGroup[] = [];
   for (const g of recordList(value)) {
@@ -271,9 +307,30 @@ function decodeWorkspace(rec: JsonRecord): Workspace {
     preview: asString(rec['preview']),
     currentDirectory: asString(rec['current_directory']),
     groupId: asString(rec['group_id']),
-    terminals: decodeTerminals(rec['terminals'])
+    terminals: decodeTerminals(rec['terminals']),
+    macSurfaces: decodeMacSurfaces(rec['surfaces'])
   };
   return ws;
+}
+
+/**
+ * The terminal surface.split just created, from its answer ({surface_id,
+ * workspace_id, pane_id, …} in cmux v0.65.2.2). Empty when the answer carries
+ * none, so the caller keeps the terminal it is on.
+ */
+export function decodeSplitSurface(result: Object | null | undefined): string {
+  const rec = asRecord(result);
+  return rec === null ? '' : asString(rec['surface_id']);
+}
+
+/**
+ * The text surface.read_text returned: plain text with the visible screen,
+ * plus the scrollback the request asked for. The answer also carries a base64
+ * copy of the same bytes; the text is enough.
+ */
+export function decodeSurfaceText(result: Object | null | undefined): string {
+  const rec = asRecord(result);
+  return rec === null ? '' : asString(rec['text']);
 }
 
 /** Decodes mobile.workspace.list. The local socket's answer carries no host status; hello does. */
@@ -457,7 +514,7 @@ export function decodeEvent(rec: JsonRecord): CmuxEvent | null {
 // ---------------------------------------------------------------------------
 
 const READ_ONLY_METHODS: string[] = [
-  'mobile.host.status', 'mobile.workspace.list', 'feed.list'
+  'mobile.host.status', 'mobile.workspace.list', 'feed.list', 'surface.read_text'
 ];
 
 /**

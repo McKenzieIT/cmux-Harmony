@@ -21,7 +21,8 @@ function ws(id: string, title: string, groupId: string = '', unread: number = 0,
     preview: '',
     currentDirectory: directory !== '' ? directory : '~/w/' + id,
     groupId: groupId,
-    terminals: []
+    terminals: [],
+    macSurfaces: []
   };
   return w;
 }

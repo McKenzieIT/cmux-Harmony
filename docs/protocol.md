@@ -96,7 +96,7 @@
 输入类方法（`input`/`paste`/`scroll`/`mouse`）在同一连接上按顺序执行。
 
 ### `workspace.select`
-`{"workspace_id"}`。App 打开工作区时调用——**只读配对不调用**。只读模式在连接层按白名单放行（`gateway.*`、`mobile.host.status`、`mobile.workspace.list`、`feed.list`、不带 `client_id` 的 `mobile.terminal.replay`），其余请求在手机上就被拒绝（错误码 `read_only`），根本不会发给网关。
+`{"workspace_id"}`。App 打开工作区时调用——**只读配对不调用**。只读模式在连接层按白名单放行（`gateway.*`、`mobile.host.status`、`mobile.workspace.list`、`feed.list`、`surface.read_text`、不带 `client_id` 的 `mobile.terminal.replay`），其余请求在手机上就被拒绝（错误码 `read_only`），根本不会发给网关。
 
 ### `workspace.create` / `workspace.rename` / `workspace.action` / `workspace.close`
 管理 Mac 上的工作区。客户端按 `mobile.host.status` 的能力显示入口，判定与官方 iOS 版一致：置顶需要 `workspace.actions.v1`，重命名还需要 `workspace.metadata.v1`，关闭需要 `workspace.close.v1`。
@@ -109,6 +109,19 @@
 | `workspace.close` | `{"workspace_id","force"?}` | 关闭工作区及其终端。返回 `{window_id, window_ref, workspace_id, workspace_ref}`（**没有 `closed`**） |
 
 `workspace_id` 也可以传 `kind:N` 形式的 ref；`*_ref` 就是这种字符串（如 `workspace:3`、`window:1`）。`workspace.select` 的返回与 `close` 同形。找不到工作区 → `not_found`。
+
+### `surface.split` / `surface.read_text`
+
+终端菜单的「新建终端」与「以文本查看」（v0.65.2.2 源码核对：`ControlCommandCoordinator+Surface.swift:307-410`、`Sources/TerminalController.swift` 的 `v2SurfaceReadText`）：
+
+| 方法 | 参数 | 返回 |
+| --- | --- | --- |
+| `surface.split` | `{"workspace_id","direction":"right","focus":false}`；`direction` ∈ `left/l`、`right/r`、`up/u`、`down/d`（其它 → `invalid_params`）；可选 `surface_id`（要分屏的终端，省略时用该工作区在 Mac 上聚焦的终端）、`working_directory`、`initial_command`、`type`（`agentsession` 只允许 `surface.create`） | `{window_id, window_ref, workspace_id, workspace_ref, pane_id, pane_ref, surface_id, surface_ref, type}`，`surface_id` 是新终端 |
+| `surface.read_text` | `{"surface_id"}`（或 `terminal_id`）；可选 `scrollback: bool`、`lines: int`（>0，给了就连回滚一起读） | `{text, base64, workspace_id, workspace_ref, surface_id, surface_ref, window_id, window_ref}`；`base64` 是 `text` 的同一份字节 |
+
+要点：官方 iOS 版的「新建终端」走官方通道的 `mobile.terminal.create`（返回 `created_terminal_id`），本地 socket 上没有它，`surface.split` 是等价物；`focus: false` 时 Mac 自己选中的终端不变，手机自行切到新终端。`surface.read_text` 在 socket 的 worker 通道上执行、不占主 actor，受每连接令牌桶限流（突发 9、每 100 ms 补 1），超限返回 `rate_limited`（带 `retry_after_ms`）；它是纯读，所以在只读白名单里。找不到终端 → `not_found`；`surface_id` 指向非终端表面 → `invalid_params`。
+
+官方版的「以文本查看」读的是手机本地的 libghostty 表面（含回滚），我们只读屏幕内容；要带历史时再传 `scrollback` / `lines`（代价见上面 replay 一节的实测）。
 
 ### `workspace.group.*`（本地接口有，本项目尚未使用）
 

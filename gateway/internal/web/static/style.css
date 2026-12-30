@@ -346,17 +346,6 @@ input {
   padding: 0;
 }
 
-.select {
-  max-width: 45vw;
-  height: 32px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--text);
-  font-size: 12px;
-}
-
 /* ---------- workspace list ---------- */
 
 .ws-list {
@@ -833,6 +822,62 @@ input {
 .sheet-btn.danger {
   border-color: transparent;
   background: transparent;
+}
+
+/* The terminal menu's rows: the name, and a tick on the terminal on screen. */
+.sheet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+.term-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 48px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 12px;
+  background: var(--background);
+  color: var(--text);
+  font-size: 15px;
+  text-align: left;
+}
+
+.term-row:active {
+  filter: brightness(1.15);
+}
+
+.term-row .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.term-row .tick {
+  color: var(--accent);
+}
+
+.dialog-text {
+  max-width: 480px;
+}
+
+.text-body {
+  width: 100%;
+  height: 60vh;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.4;
+  resize: none;
 }
 
 .dialog {
