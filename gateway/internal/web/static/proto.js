@@ -644,6 +644,8 @@ const WIDE = [
       this.cursor = null;
       this.foreground = null;
       this.background = null;
+      /** primary, or alternate while a full-screen app owns the terminal (as in the native app). */
+      this.activeScreen = 'primary';
       this.renderEpoch = '';
       this.renderRevision = -1;
       this.lastChangedAt = 0;
@@ -715,6 +717,7 @@ const WIDE = [
       this.cursor = grid.cursor;
       this.foreground = grid.foreground;
       this.background = grid.background;
+      this.activeScreen = grid.activeScreen;
       this.renderEpoch = grid.renderEpoch;
       this.renderRevision = grid.renderRevision;
       this.rowSpans = new Array(grid.rows).fill(null);

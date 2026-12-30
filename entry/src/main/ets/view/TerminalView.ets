@@ -105,6 +105,8 @@ export struct TerminalView {
   @Local textOpen: boolean = false;
   @Local textLoading: boolean = false;
   @Local terminalText: string = '';
+  /** The latest frame was the alternate screen: a full-screen app is running (Claude Code, codex…). */
+  @Local onAltScreen: boolean = false;
   /** Identifies this device's size reports to cmux. */
   private clientId: string = 'harmony-' + Math.floor(Math.random() * 0xFFFFFFFF).toString(16) +
     '-' + Date.now().toString(16);
@@ -260,6 +262,7 @@ export struct TerminalView {
     // Ask before apply(): afterwards the model already has the frame's shape.
     const reshaped = this.model.reshapes(grid);
     const result = this.model.apply(grid);
+    this.onAltScreen = this.model.activeScreen === 'alternate';
     let delay = 600;
     if (result === ApplyResult.Changed) {
       this.unchanged = 0;
@@ -955,10 +958,37 @@ export struct TerminalView {
     this.store.openedSurfaceId = surfaceId;
     this.store.rememberSurface(this.store.openedWorkspaceId, surfaceId);
     this.model = new GridModel();
+    this.onAltScreen = false;
     // The old terminal's layouts will never be asked for again.
     this.layoutCache.clear();
     this.loading = true;
     this.poller.kick();
+  }
+
+  /**
+   * The notice the official app shows while a full-screen app owns the
+   * terminal (Claude Code, codex…: the alternate screen): its size mirrors the
+   * Mac's exactly and scrolling is less smooth, with the way out for each app.
+   */
+  private showAltNotice(): void {
+    this.getUIContext().showAlertDialog({
+      title: RES.string('terminal_alt_title'),
+      message: RES.string('terminal_alt_explanation'),
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      primaryButton: {
+        value: RES.string('terminal_alt_ok'),
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: RES.string('terminal_alt_dismiss'),
+        action: () => {
+          this.store.altNoticeDismissed = true;
+          this.store.persistDisplay();
+        }
+      }
+    });
   }
 
   /** The key bar and the input row; shown unless the pairing is read-only. */
@@ -1042,6 +1072,21 @@ export struct TerminalView {
                 // "New Terminal" and "View as Text" for a one-terminal workspace.
                 this.pickerOpen = true;
               })
+            if (this.onAltScreen && !this.store.altNoticeDismissed && !this.showingMacSurface()) {
+              // A full-screen app owns the terminal: the official app's orange notice.
+              Button('⚠')
+                .fontSize(16)
+                .height(32)
+                .width(36)
+                .padding(0)
+                .fontColor($r('app.color.status_warn'))
+                .backgroundColor(Color.Transparent)
+                .margin({ right: 4 })
+                .accessibilityText($r('app.string.terminal_alt_button'))
+                .onClick(() => {
+                  this.showAltNotice();
+                })
+            }
             if (!this.store.readOnly) {
               // The whole label is the tap target; the switch itself lets taps through.
               Row({ space: 4 }) {

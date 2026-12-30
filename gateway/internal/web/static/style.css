@@ -138,6 +138,19 @@ input {
   padding: 0;
 }
 
+/* The toolbar's full-screen-app notice, orange like the official app's. */
+.icon-btn.warn {
+  color: var(--status-warn);
+  font-size: 20px;
+  width: 32px;
+  height: 32px;
+}
+
+.dialog-message code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
 .chip-btn {
   position: relative;
   border: 0;

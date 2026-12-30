@@ -53,6 +53,7 @@
       <section id="screen-terminal" class="screen terminal hidden">
         <div class="term-toolbar">
           <button id="term-pick" class="btn small" aria-haspopup="menu" aria-label="终端">终端</button>
+          <button id="alt-notice" class="icon-btn warn hidden" aria-label="解释全屏终端应用的尺寸">⚠</button>
           <span class="spacer"></span>
           <label id="phone-switch" class="switch"><input id="phone-toggle" type="checkbox"><span>按手机宽度</span></label>
           <button id="font-minus" class="btn small icon" aria-label="减小字号">A−</button>
@@ -127,6 +128,16 @@
       <div class="dialog-btns">
         <button id="text-copy" class="btn">全部复制</button>
         <button id="text-done" class="btn primary">完成</button>
+      </div>
+    </div>
+  </div>
+  <div id="alt-dialog" class="overlay hidden">
+    <div class="dialog">
+      <div class="dialog-title">⚠ 全屏终端应用</div>
+      <p class="dialog-message">全屏模式镜像 Mac 终端的精确尺寸，可能填不满这个屏幕，滚动也不如平时顺畅。Claude Code：输入 <code>/tui default</code>。Codex：用 <code>codex --no-alt-screen</code> 重启。</p>
+      <div class="dialog-btns">
+        <button id="alt-dismiss" class="btn">不再显示</button>
+        <button id="alt-ok" class="btn primary">知道了</button>
       </div>
     </div>
   </div>

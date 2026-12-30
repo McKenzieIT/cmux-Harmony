@@ -14,7 +14,8 @@
     font: 'cmuxHarmony.fontSize',
     phone: 'cmuxHarmony.phoneWidth',
     readOnly: 'cmuxHarmony.readOnly',
-    collapsed: 'cmuxHarmony.collapsedGroups'
+    collapsed: 'cmuxHarmony.collapsedGroups',
+    altNotice: 'cmuxHarmony.altNoticeDismissed'
   };
   const WS_IDLE_MS = 10000;
   const FEED_POLL_MS = 1500;
@@ -223,6 +224,8 @@
     phoneWidth: lsGet(LS.phone) === '1',
     // A read-only pairing only watches: nothing is sent that could change the Mac.
     readOnly: lsGet(LS.readOnly) === '1',
+    // "Don't show again" for the full-screen-app notice, as the official app keeps it.
+    altNoticeDismissed: lsGet(LS.altNotice) === '1',
     clientId: P.clientId({ getItem: lsGet, setItem: lsSet }),
     selected: new Map(), // feed item id -> Set of option ids
     expanded: new Set(), // feed item ids whose tool input is shown in full
@@ -570,7 +573,9 @@
     cellW: 8,
     cellH: 17,
     loading: true,
-    status: ''
+    status: '',
+    /** The latest frame was the alternate screen: a full-screen app is running (Claude Code, codex…). */
+    onAltScreen: false
   };
   term.poller = new P.PeriodicPoller(pollTerminal);
 
@@ -674,6 +679,7 @@
     const reshaped = term.model.reshapes(grid);
     const wasAtEnd = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
     const result = term.model.apply(grid);
+    renderAltNotice(term.model.activeScreen === 'alternate');
     let delay = 600;
     if (result === P.ApplyResult.CHANGED) {
       term.unchanged = 0;
@@ -937,9 +943,20 @@
     term.unchanged = 0;
     term.loading = true;
     term.status = '';
+    renderAltNotice(false);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     renderTerminalOverlay();
+  }
+
+  /**
+   * The orange notice the official app shows while a full-screen app owns the
+   * terminal (the alternate screen): its size mirrors the Mac's exactly and
+   * scrolling is less smooth. Hidden once the user chose "Don't show again".
+   */
+  function renderAltNotice(on) {
+    term.onAltScreen = on;
+    $('alt-notice').classList.toggle('hidden', !on || state.altNoticeDismissed);
   }
 
   function stepFont(delta) {
@@ -2034,6 +2051,18 @@
       state.opened.macSurfaceId = '';
       renderScreen();
       term.poller.kick();
+    });
+    $('alt-notice').addEventListener('click', () => {
+      $('alt-dialog').classList.remove('hidden');
+    });
+    $('alt-ok').addEventListener('click', () => {
+      $('alt-dialog').classList.add('hidden');
+    });
+    $('alt-dismiss').addEventListener('click', () => {
+      state.altNoticeDismissed = true;
+      lsSet(LS.altNotice, '1');
+      $('alt-dialog').classList.add('hidden');
+      renderAltNotice(term.onAltScreen);
     });
 
     // Pause networking while the page is hidden; resume when it comes back.

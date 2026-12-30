@@ -74,6 +74,21 @@ test('GridModel applies full frames and detects unchanged ones', () => {
   assert.equal(m.textForRow(2), '');
 });
 
+test('GridModel follows the active screen, so a full-screen app is noticed', () => {
+  const m = new P.GridModel();
+  assert.equal(m.activeScreen, 'primary');
+  m.apply(grid(true, 'e1', 1, [span(0, 0, 'abc')]));
+  // The frame's active_screen is part of the signature: a TUI taking the screen is a change.
+  const alt = grid(true, 'e1', 2, [span(0, 0, 'abc')]);
+  alt.activeScreen = 'alternate';
+  assert.equal(m.apply(alt), P.ApplyResult.CHANGED);
+  assert.equal(m.activeScreen, 'alternate');
+  const back = grid(true, 'e1', 3, [span(0, 0, 'abc')]);
+  back.activeScreen = 'primary';
+  assert.equal(m.apply(back), P.ApplyResult.CHANGED);
+  assert.equal(m.activeScreen, 'primary');
+});
+
 test('GridModel decides "unchanged" from the content, not render_revision', () => {
   // On a real cmux every capture bumps render_revision, idle terminal or not.
   const m = new P.GridModel();

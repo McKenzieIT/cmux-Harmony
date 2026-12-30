@@ -68,6 +68,9 @@ type demoTerminal struct {
 	// ready tells whether the terminal has a live surface right now, as the
 	// real is_ready does; nil means always.
 	ready func(now time.Time) bool
+	// altScreen is the grid's active_screen: "alternate" while a full-screen
+	// app (Claude Code, codex…) owns the terminal, which the clients flag.
+	altScreen bool
 }
 
 // size is the terminal's grid when no client report is in effect.
@@ -212,12 +215,12 @@ func NewDemo() *Demo {
 	dbTerm := &demoTerminal{surfaceID: "surf-db", title: "psql", heading: "迁移", body: dbBody(), workspaceID: "ws-db", ticking: true}
 	shTerm := &demoTerminal{surfaceID: "surf-db-sh", title: "zsh", heading: "数据迁移", body: zshBody(), workspaceID: "ws-db", ticking: true}
 	// A wide, CJK-heavy agent transcript at the largest size seen on a real Mac.
-	wideTerm := &demoTerminal{surfaceID: "surf-wide", title: "claude", heading: "网关重构", body: wideBody(), workspaceID: "ws-wide", columns: 153, rows: 52, ticking: true}
+	wideTerm := &demoTerminal{surfaceID: "surf-wide", title: "claude", heading: "网关重构", body: wideBody(), workspaceID: "ws-wide", columns: 153, rows: 52, ticking: true, altScreen: true}
 	// A quiet terminal whose surface comes and goes: no clock line, so an idle
 	// screen really is idle, and for 5 s of every 30 it has nothing to show.
 	waitTerm := &demoTerminal{surfaceID: "surf-wait", title: "zsh", heading: "等待恢复", body: zshBody(), workspaceID: "ws-wait", ready: sometimesNotReady(30*time.Second, 5*time.Second)}
 	scratchTerm := &demoTerminal{surfaceID: "surf-scratch", title: "zsh", heading: "scratch", body: zshBody(), workspaceID: "ws-scratch"}
-	harmonyTerm := &demoTerminal{surfaceID: "surf-harmony", title: "claude", heading: "cmux-Harmony", body: zshBody(), workspaceID: "ws-harmony"}
+	harmonyTerm := &demoTerminal{surfaceID: "surf-harmony", title: "claude", heading: "cmux-Harmony", body: zshBody(), workspaceID: "ws-harmony", altScreen: true}
 	harmonyWebTerm := &demoTerminal{surfaceID: "surf-harmony-web", title: "zsh", heading: "cmux-Harmony-web", body: docsBody(), workspaceID: "ws-harmony-web"}
 	labTerm := &demoTerminal{surfaceID: "surf-lab", title: "zsh", heading: "实验", body: zshBody(), workspaceID: "ws-lab"}
 	playTerm := &demoTerminal{surfaceID: "surf-play", title: "zsh", heading: "playground", body: zshBody(), workspaceID: "ws-play", ticking: true}
@@ -1157,6 +1160,10 @@ func (d *Demo) replay(req Request, reply ReplyFunc) {
 	revision := t.captures
 	spans := t.grid(now, cols, rows)
 	d.mu.Unlock()
+	activeScreen := "primary"
+	if t.altScreen {
+		activeScreen = "alternate"
+	}
 	// The demo keeps no scrollback, whatever max_scrollback_rows asked for.
 	grid := map[string]any{
 		"format": "cmux.render-grid.v1", "surface_id": t.surfaceID, "state_seq": 0,
@@ -1165,7 +1172,7 @@ func (d *Demo) replay(req Request, reply ReplyFunc) {
 		"cursor": map[string]any{"row": rows - 2, "column": t.cursorColumn(), "visible": true, "style": "block", "blinking": false},
 		"full":   true, "cleared_rows": []int{},
 		"styles":    demoStyleTable(),
-		"row_spans": spans, "active_screen": "primary",
+		"row_spans": spans, "active_screen": activeScreen,
 		"terminal_foreground": "#D4D4D4", "terminal_background": "#1E1E1E",
 		"scrollback_rows": 0, "scrollback_spans": []any{}, "anchor": "screen", "scrolled_rows": 0, "history_rows": 0,
 	}

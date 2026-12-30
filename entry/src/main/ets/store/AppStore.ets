@@ -90,6 +90,8 @@ export class AppStore {
   @Trace fontSize: number = DEFAULT_FONT;
   @Trace fitWidth: boolean = DEFAULT_FIT;
   @Trace phoneWidth: boolean = DEFAULT_PHONE;
+  /** "Don't show again" for the full-screen-app notice, as the official app keeps it. */
+  @Trace altNoticeDismissed: boolean = false;
 
   private conn: CmuxConnection = new CmuxConnection();
   private api: CmuxApi = new CmuxApi(this.conn);
@@ -185,6 +187,7 @@ export class AppStore {
     this.fontSize = display.fontSize;
     this.fitWidth = display.fitWidth;
     this.phoneWidth = display.phoneWidth;
+    this.altNoticeDismissed = display.altNoticeDismissed;
     this.collapsed = GroupCollapseStore.load(context);
     const saved = await PairingStore.load(context);
     this.pairing = saved;
@@ -253,7 +256,8 @@ export class AppStore {
     const settings: DisplaySettings = {
       fontSize: this.fontSize,
       fitWidth: this.fitWidth,
-      phoneWidth: this.phoneWidth
+      phoneWidth: this.phoneWidth,
+      altNoticeDismissed: this.altNoticeDismissed
     };
     await DisplayStore.save(this.context, settings);
   }
