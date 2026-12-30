@@ -16,7 +16,7 @@
 
     { "name": "state_connecting", "value": "Connecting…" },
     { "name": "state_connected", "value": "Connected" },
-    { "name": "state_disconnected", "value": "Disconnected, retrying" },
+    { "name": "state_disconnected", "value": "Retrying…" },
     { "name": "state_upstream_down", "value": "Gateway reached, but cmux on the Mac is not answering. Make sure cmux is running." },
     { "name": "state_refused", "value": "cmux refused the gateway. In cmux Settings → Automation set Socket control mode to Automation mode." },
 
@@ -96,6 +96,6 @@
     { "name": "home_loading", "value": "Loading…" },
     { "name": "home_group_collapse", "value": "Collapse group" },
     { "name": "home_group_expand", "value": "Expand group" },
-    { "name": "feed_revise_hint", "value": "What to change — sent to the agent as the reason" }
+    { "name": "feed_revise_hint", "value": "What to change — sent as reason" }
   ]
 }

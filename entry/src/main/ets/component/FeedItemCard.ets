@@ -320,12 +320,19 @@ export struct FeedItemCard {
           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
           .borderRadius(4)
           .backgroundColor($r('app.color.background'))
+        // The title takes the room that is left, so in English — where the kind
+        // label, "Read-only" and "Open terminal" are longer than in Chinese —
+        // it is the title that gives way, never the links on the right.
         if (this.item.workspaceTitle !== '') {
           Text(truncate(this.item.workspaceTitle, 24))
             .fontSize(11)
             .fontColor($r('app.color.text_secondary'))
+            .layoutWeight(1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        } else {
+          Blank()
         }
-        Blank()
         if (this.store.readOnly) {
           Text($r('app.string.ro_badge'))
             .fontSize(11)
