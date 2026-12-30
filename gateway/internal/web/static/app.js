@@ -13,7 +13,8 @@
     fit: 'cmuxHarmony.fit',
     font: 'cmuxHarmony.fontSize',
     phone: 'cmuxHarmony.phoneWidth',
-    readOnly: 'cmuxHarmony.readOnly'
+    readOnly: 'cmuxHarmony.readOnly',
+    collapsed: 'cmuxHarmony.collapsedGroups'
   };
   const WS_IDLE_MS = 10000;
   const FEED_POLL_MS = 1500;
@@ -80,6 +81,8 @@
     openTerminal: '查看终端',
     expand: '展开',
     collapse: '收起',
+    collapseGroup: '收起分组',
+    expandGroup: '展开分组',
     submit: '提交',
     justNow: '刚刚',
     minutesAgo: '分钟前',
@@ -162,6 +165,25 @@
     }, TOAST_MS);
   }
 
+  /** The groups this browser keeps collapsed (group id -> collapsed), kept in localStorage. */
+  function loadCollapsed() {
+    const out = new Map();
+    const raw = lsGet(LS.collapsed);
+    if (raw) {
+      try {
+        const rec = P.asObject(JSON.parse(raw));
+        if (rec !== null) {
+          for (const id of Object.keys(rec)) {
+            out.set(id, rec[id] === true);
+          }
+        }
+      } catch (e) {
+        // A damaged table only means the Mac's states seed it again.
+      }
+    }
+    return out;
+  }
+
   // ---------------------------------------------------------------- state
 
   const state = {
@@ -170,7 +192,14 @@
     connState: 'disconnected',
     upstream: { rpcConnected: false, eventsConnected: false, refused: false, hint: '', hostStatus: null },
     host: null,
+    // In the Mac's order (mobile.workspace.list), pinned rows already in front; never reordered here.
     workspaces: [],
+    groups: [],
+    // The list as it is shown: group headers and rows, projected from workspaces and groups.
+    sections: [],
+    // Which groups this browser keeps collapsed. Local state: the Mac's is_collapsed
+    // seeds a group the first time it is seen, then this decides, and nothing goes back.
+    collapsed: loadCollapsed(),
     feed: [],
     screen: 'pair',
     opened: { workspaceId: '', surfaceId: '', title: '' },
@@ -245,6 +274,45 @@
 
   function currentWorkspace() {
     return state.workspaces.find((ws) => ws.id === state.opened.workspaceId) || null;
+  }
+
+  function rebuildSections() {
+    state.sections = P.projectWorkspaceSections(state.workspaces, state.groups, state.collapsed);
+  }
+
+  function saveCollapsed() {
+    const rec = {};
+    state.collapsed.forEach((value, key) => {
+      rec[key] = value;
+    });
+    lsSet(LS.collapsed, JSON.stringify(rec));
+  }
+
+  /** The first time a group is seen, the Mac's collapse state is what this browser starts with. */
+  function seedCollapsed(groups) {
+    let fresh = false;
+    for (const g of groups) {
+      if (g.id !== '' && !g.isEmpty && !state.collapsed.has(g.id)) {
+        state.collapsed.set(g.id, g.isCollapsed);
+        fresh = true;
+      }
+    }
+    if (fresh) {
+      saveCollapsed();
+    }
+  }
+
+  /** Collapses or expands a group on this browser only; nothing is sent to the Mac, so a read-only pairing may do it too. */
+  function toggleGroup(groupId) {
+    if (groupId === '') {
+      return;
+    }
+    state.collapsed.set(groupId, !(state.collapsed.get(groupId) === true));
+    saveCollapsed();
+    rebuildSections();
+    if (state.screen === 'list') {
+      renderWorkspaces();
+    }
   }
 
   // ---------------------------------------------------------------- connection
@@ -501,6 +569,9 @@
     if (res.ok) {
       const list = P.decodeWorkspaceList(res.result);
       state.workspaces = list.workspaces;
+      state.groups = list.groups;
+      seedCollapsed(list.groups);
+      rebuildSections();
       if (list.hostStatus !== null) {
         state.host = list.hostStatus;
       }
@@ -955,12 +1026,22 @@
     render();
   }
 
+  /**
+   * The list as the Mac sidebar groups it: a line per group that stands for the
+   * group's anchor workspace, the other members indented under it, ungrouped
+   * rows in between — all in the Mac's order (see projectWorkspaceSections).
+   */
   function renderWorkspaces() {
     const list = $('workspace-list');
     list.textContent = '';
     $('ws-empty').classList.toggle('hidden', state.workspaces.length > 0);
-    for (const ws of state.workspaces) {
-      const row = el('button', 'ws');
+    for (const s of state.sections) {
+      if (s.kind === P.SECTION_GROUP) {
+        list.appendChild(renderGroupHeader(s));
+        continue;
+      }
+      const ws = s.ws;
+      const row = el('button', 'ws' + (s.group !== null ? ' member' : ''));
       row.type = 'button';
       row.dataset.wsId = ws.id;
       const main = el('div', 'ws-main');
@@ -970,6 +1051,10 @@
       }
       title.appendChild(document.createTextNode(truncate(ws.title !== '' ? ws.title : ws.currentDirectory, 48)));
       main.appendChild(title);
+      // The name repeats in this list: the directory tells the rows apart.
+      if (s.showDirectory && ws.currentDirectory !== '') {
+        main.appendChild(el('div', 'ws-dir', P.lastPathSegment(ws.currentDirectory)));
+      }
       if (ws.preview !== '') {
         main.appendChild(el('div', 'ws-preview', ws.preview));
       }
@@ -984,6 +1069,44 @@
       row.appendChild(el('span', 'chev', '›'));
       list.appendChild(row);
     }
+  }
+
+  /**
+   * A group's line. Tapping it opens the anchor workspace (which has no row of
+   * its own); the arrow collapses the group on this browser. The name is bold
+   * while the anchor is the Mac's selection; the badge is the anchor's own
+   * unread when expanded and the whole group's when collapsed.
+   */
+  function renderGroupHeader(s) {
+    const ws = s.ws;
+    const line = el('div', 'ws group');
+    line.dataset.groupId = s.group.id;
+    line.setAttribute('role', 'button');
+    line.tabIndex = 0;
+    const toggle = el('button', 'g-toggle', s.collapsed ? '▸' : '▾');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-label', s.collapsed ? TEXT.expandGroup : TEXT.collapseGroup);
+    toggle.setAttribute('aria-expanded', s.collapsed ? 'false' : 'true');
+    line.appendChild(toggle);
+    const main = el('div', 'ws-main');
+    const title = el('div', 'ws-title' + (ws.isSelected ? ' selected' : ''));
+    if (s.group.isPinned) {
+      title.appendChild(el('span', 'tag', TEXT.pinned));
+    }
+    title.appendChild(document.createTextNode(truncate(s.group.name, 48)));
+    main.appendChild(title);
+    if (ws.preview !== '') {
+      main.appendChild(el('div', 'ws-preview', ws.preview));
+    }
+    if (ws.lastActivityAt > 0) {
+      main.appendChild(el('div', 'ws-time', relativeTime(ws.lastActivityAt)));
+    }
+    line.appendChild(main);
+    if (s.unreadCount > 0) {
+      line.appendChild(el('span', 'unread', s.unreadCount > 99 ? '99+' : String(s.unreadCount)));
+    }
+    line.appendChild(el('span', 'chev', '›'));
+    return line;
   }
 
   function renderTerminalSelect() {
@@ -1441,6 +1564,11 @@
     state.token = '';
     state.name = '';
     state.workspaces = [];
+    state.groups = [];
+    state.sections = [];
+    // The ids belong to that Mac; a new pairing starts from the Mac's states again.
+    state.collapsed = new Map();
+    lsSet(LS.collapsed, '');
     state.feed = [];
     state.host = null;
     setReadOnly(false, true);
@@ -1575,6 +1703,12 @@
       }
     });
     $('workspace-list').addEventListener('click', (ev) => {
+      const toggle = ev.target.closest('.g-toggle');
+      if (toggle !== null) {
+        const head = toggle.closest('.group');
+        toggleGroup(head === null ? '' : head.dataset.groupId);
+        return;
+      }
       const menu = ev.target.closest('.ws-menu');
       if (menu !== null) {
         const menuRow = menu.closest('.ws');
@@ -1588,9 +1722,32 @@
       if (row === null) {
         return;
       }
+      if (row.classList.contains('group')) {
+        // The header stands for the anchor, listed or not.
+        const section = state.sections.find((s) => s.kind === P.SECTION_GROUP && s.group !== null && s.group.id === row.dataset.groupId);
+        if (section !== undefined) {
+          openWorkspace(section.ws);
+        }
+        return;
+      }
       const ws = state.workspaces.find((w) => w.id === row.dataset.wsId);
       if (ws !== undefined) {
         openWorkspace(ws);
+      }
+    });
+    // A group header is a div, not a button, so the keyboard needs this for it.
+    $('workspace-list').addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Enter' && ev.key !== ' ') {
+        return;
+      }
+      const head = ev.target.closest('.group');
+      if (head === null) {
+        return;
+      }
+      ev.preventDefault();
+      const section = state.sections.find((s) => s.kind === P.SECTION_GROUP && s.group !== null && s.group.id === head.dataset.groupId);
+      if (section !== undefined) {
+        openWorkspace(section.ws);
       }
     });
     $('ws-new').addEventListener('click', () => openDialog('create', ''));
