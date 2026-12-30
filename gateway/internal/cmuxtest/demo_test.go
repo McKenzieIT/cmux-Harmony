@@ -372,6 +372,89 @@ func TestDemoWorkspaceActions(t *testing.T) {
 	}
 }
 
+// TestDemoQuestionAnswerShape: the demo answers feed.question.reply only in the
+// shape a real client sends — one string per question, the picked labels joined
+// with ", " or the custom answer's text — and refuses the option ids a client
+// might send by mistake, so the clients' own tests catch it against the demo.
+func TestDemoQuestionAnswerShape(t *testing.T) {
+	// The demo's question (req-2) asks q1 (multi: ESLint / Prettier / Stylelint) and q2 (single: Rebase / Merge).
+	cases := []struct {
+		selections []string
+		wantOK     bool
+	}{
+		{[]string{"ESLint, Prettier", "Merge"}, true},
+		{[]string{"ESLint", "keep both"}, true},
+		{[]string{"keep both", "Merge"}, true},
+		{[]string{"eslint", "merge"}, false},                     // option ids, not labels
+		{[]string{"ESLint, Prettier"}, false},                    // one answer missing
+		{[]string{"ESLint, Prettier", "Rebase", "Merge"}, false}, // one answer too many
+		{[]string{"", "Merge"}, false},                           // an empty answer
+		// "ESLint, Vitest" would pass as a custom answer: free text can be anything,
+		// on the real Mac too, so the demo cannot tell a mistyped label from one.
+	}
+	for _, c := range cases {
+		// A fresh demo each time: like a real cmux it does not consult the registry,
+		// so once req-2 is answered there is nothing left to check a shape against.
+		d := NewDemo()
+		params, _ := json.Marshal(map[string]any{"request_id": "req-2", "selections": c.selections})
+		var gotOK bool
+		var gotCode string
+		d.handlers["feed.question.reply"](Request{Method: "feed.question.reply", Params: params}, func(o bool, _ any, cd, _ string) {
+			gotOK, gotCode = o, cd
+		})
+		d.Close()
+		if gotOK != c.wantOK {
+			t.Fatalf("selections %v: ok=%v code=%s, want ok=%v", c.selections, gotOK, gotCode, c.wantOK)
+		}
+		if !c.wantOK && gotCode != "invalid_params" {
+			t.Fatalf("selections %v: code %q, want invalid_params", c.selections, gotCode)
+		}
+	}
+
+	d := NewDemo()
+	defer d.Close()
+	// The handler reads the method to know which shape to check, as the real dispatcher does.
+	call := func(params map[string]any) (bool, string) {
+		t.Helper()
+		encoded, err := json.Marshal(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ok bool
+		var code string
+		d.handlers["feed.question.reply"](Request{Method: "feed.question.reply", Params: encoded}, func(o bool, _ any, c, _ string) {
+			ok, code = o, c
+		})
+		return ok, code
+	}
+	if ok, code := call(map[string]any{"request_id": "req-2"}); ok || code != "invalid_params" {
+		t.Fatalf("a reply without selections should fail with invalid_params, got ok=%v code=%s", ok, code)
+	}
+	// A well-shaped reply resolves the item, as on a real cmux.
+	if ok, code := call(map[string]any{"request_id": "req-2", "selections": []string{"ESLint", "Merge"}}); !ok {
+		t.Fatalf("a well-shaped reply should be delivered, got %s", code)
+	}
+	if got := demoFeedRequestIDs(t, d.handlers["feed.list"]); containsString(got, "req-2") {
+		t.Fatalf("req-2 should be resolved, the feed still has %v", got)
+	}
+}
+
+func demoFeedRequestIDs(t *testing.T, feedList Handler) []string {
+	t.Helper()
+	var result map[string]any
+	feedList(Request{Params: json.RawMessage(`{"pending_only":true}`)}, func(_ bool, res any, code, message string) {
+		if res != nil {
+			result, _ = res.(map[string]any)
+		}
+	})
+	items, _ := result["items"].([]demoFeedItem)
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		out = append(out, it["request_id"].(string))
+	}
+	return out
+}
+
 // TestDemoSplitAndReadText: the terminal menu's two actions against the demo.
 // surface.split adds a terminal to the workspace and answers its surface_id
 // (the Mac's focus untouched unless focus is set); surface.read_text answers

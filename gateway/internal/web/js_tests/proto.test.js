@@ -231,6 +231,30 @@ test('the new terminal comes out of a split, the text out of a read', () => {
   assert.equal(P.decodeSurfaceText(null), '');
 });
 
+test('a question reply is one string per question: labels joined, or the custom text', () => {
+  // As cmux's own card composes it (FeedPanelView.composedAnswers): the picked
+  // options' labels in the options' order, and free text for a custom answer.
+  const questions = [
+    { id: 'q1', multiSelect: true, header: '', prompt: '', options: [
+      { id: 'eslint', label: 'ESLint', description: '' }, { id: 'prettier', label: 'Prettier', description: '' }] },
+    { id: 'q2', multiSelect: false, header: '', prompt: '', options: [
+      { id: 'rebase', label: 'Rebase', description: '' }, { id: 'merge', label: 'Merge', description: '' }] }
+  ];
+  const pick = (...ids) => ({ optionIds: ids, customText: '' });
+  // Nothing is sent until every question is answered.
+  assert.equal(P.composeQuestionSelections(questions, [pick('prettier', 'eslint'), pick()]), null);
+  assert.equal(P.composeQuestionSelections(questions, []), null);
+  assert.equal(P.composeQuestionSelections([], []), null);
+  // Labels, in the options' order whatever the picking order; never the ids.
+  assert.deepEqual(P.composeQuestionSelections(questions, [pick('prettier', 'eslint'), pick('merge')]), ['ESLint, Prettier', 'Merge']);
+  // A custom answer is the trimmed text; whitespace alone is no answer.
+  const custom = { optionIds: [P.CUSTOM_ANSWER_ID], customText: '  keep both  ' };
+  assert.deepEqual(P.composeQuestionSelections(questions, [pick('eslint'), custom]), ['ESLint', 'keep both']);
+  assert.equal(P.composeQuestionSelections(questions, [pick('eslint'), { optionIds: [P.CUSTOM_ANSWER_ID], customText: '   ' }]), null);
+  // Options left in the draft beside a custom answer do not count: the custom answer wins.
+  assert.deepEqual(P.composeQuestionSelections(questions, [{ optionIds: [P.CUSTOM_ANSWER_ID, 'eslint'], customText: 'none' }, pick('merge')]), ['none', 'Merge']);
+});
+
 test('decodeWorkspaceList reads every field of groups[] as a real cmux sends them', () => {
   // Shapes checked against cmux v0.65.2.2 (TerminalController+MobileWorkspaceList.swift):
   // an empty group's anchor id is a placeholder equal to the group id.

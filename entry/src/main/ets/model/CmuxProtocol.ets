@@ -445,6 +445,53 @@ function toolInputText(value: Object | null | undefined): string {
   }
 }
 
+/** One question's answer as the user drafted it: picked option ids, or free text (which wins when set). */
+export interface QuestionDraft {
+  optionIds: string[];
+  customText: string;
+}
+
+/**
+ * The selections feed.question.reply takes, as cmux's own card and the
+ * official app build them (FeedPanelView.composedAnswers,
+ * AgentFeedQuestionAnswerBuilder): one string per question in order — the
+ * trimmed free text when the custom answer is chosen, else the picked
+ * options' labels joined with ", " in the options' own order. Returns null
+ * unless every question is answered, so nothing half-done is ever sent.
+ */
+export function composeQuestionSelections(questions: FeedQuestion[], drafts: QuestionDraft[]): string[] | null {
+  if (questions.length === 0) {
+    return null;
+  }
+  const out: string[] = [];
+  for (let i = 0; i < questions.length; i++) {
+    const q = questions[i];
+    const draft = drafts[i];
+    const text = draft === undefined ? '' : draft.customText.trim();
+    if (draft !== undefined && draft.optionIds.indexOf(CUSTOM_ANSWER_ID) >= 0) {
+      if (text === '') {
+        return null;
+      }
+      out.push(text);
+      continue;
+    }
+    const labels: string[] = [];
+    for (const o of q.options) {
+      if (draft !== undefined && draft.optionIds.indexOf(o.id) >= 0) {
+        labels.push(o.label);
+      }
+    }
+    if (labels.length === 0) {
+      return null;
+    }
+    out.push(labels.join(', '));
+  }
+  return out;
+}
+
+/** Stands for "type my own answer" in a draft's option ids (the Mac's own card does the same). */
+export const CUSTOM_ANSWER_ID: string = '__custom__';
+
 /** Decodes feed.list; only pending, actionable items are returned. */
 export function decodeFeedList(result: Object | null | undefined): FeedItem[] {
   const out: FeedItem[] = [];

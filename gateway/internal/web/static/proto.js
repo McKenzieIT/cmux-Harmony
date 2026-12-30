@@ -1173,6 +1173,43 @@ const WIDE = [
     }
   }
 
+  /** Stands for "type my own answer" in a draft's option ids (the Mac's own card does the same). */
+  const CUSTOM_ANSWER_ID = '__custom__';
+
+  /**
+   * The selections feed.question.reply takes, as cmux's own card and the
+   * official app build them (FeedPanelView.composedAnswers,
+   * AgentFeedQuestionAnswerBuilder): one string per question in order — the
+   * trimmed free text when the custom answer is chosen, else the picked
+   * options' labels joined with ", " in the options' own order. Returns null
+   * unless every question is answered, so nothing half-done is ever sent.
+   * Mirrors composeQuestionSelections in the native app.
+   */
+  function composeQuestionSelections(questions, drafts) {
+    if (questions.length === 0) {
+      return null;
+    }
+    const out = [];
+    for (let i = 0; i < questions.length; i++) {
+      const q = questions[i];
+      const draft = drafts[i] || { optionIds: [], customText: '' };
+      const text = (draft.customText || '').trim();
+      if (draft.optionIds.indexOf(CUSTOM_ANSWER_ID) >= 0) {
+        if (text === '') {
+          return null;
+        }
+        out.push(text);
+        continue;
+      }
+      const labels = q.options.filter((o) => draft.optionIds.indexOf(o.id) >= 0).map((o) => o.label);
+      if (labels.length === 0) {
+        return null;
+      }
+      out.push(labels.join(', '));
+    }
+    return out;
+  }
+
   /** Decodes feed.list; only pending, actionable items are returned. */
   function decodeFeedList(result) {
     const rec = asObject(result);
@@ -1410,6 +1447,8 @@ const WIDE = [
     decodeWorkspaceList: decodeWorkspaceList,
     decodeSplitSurface: decodeSplitSurface,
     decodeSurfaceText: decodeSurfaceText,
+    CUSTOM_ANSWER_ID: CUSTOM_ANSWER_ID,
+    composeQuestionSelections: composeQuestionSelections,
     decodeFeedList: decodeFeedList,
     decodeEvent: decodeEvent,
     decodeGateway: decodeGateway,

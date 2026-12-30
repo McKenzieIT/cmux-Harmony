@@ -611,6 +611,29 @@ func (d *Demo) resolve(req Request, reply ReplyFunc) {
 		return
 	}
 	d.mu.Lock()
+	var item demoFeedItem
+	for _, it := range d.feed {
+		if it["request_id"] == p.RequestID {
+			item = it
+		}
+	}
+	d.mu.Unlock()
+	if req.Method == "feed.question.reply" {
+		// The real handler wants selections: [string] (TerminalController.swift,
+		// v2FeedQuestionReply), and a real client sends one string per question:
+		// the picked options' labels joined with ", ", or the custom answer's text
+		// (FeedPanelView.composedAnswers, AgentFeedQuestionAnswerBuilder). The
+		// demo checks that shape, so a client sending option ids is caught here.
+		if p.Selections == nil {
+			reply(false, nil, "invalid_params", "feed.question.reply requires selections: [string]")
+			return
+		}
+		if err := demoCheckQuestionAnswer(item, p.Selections); err != nil {
+			reply(false, nil, "invalid_params", err.Error())
+			return
+		}
+	}
+	d.mu.Lock()
 	kept := d.feed[:0]
 	found := false
 	for _, it := range d.feed {
@@ -630,6 +653,54 @@ func (d *Demo) resolve(req Request, reply ReplyFunc) {
 	}
 	reply(true, map[string]bool{"delivered": true}, "", "")
 	d.EmitEvent("feed.item.resolved", map[string]string{"request_id": p.RequestID})
+}
+
+// demoCheckQuestionAnswer tells whether a question reply is shaped as the Mac
+// expects: one string per question, each either a custom answer (anything that
+// is not an option label) or the picked labels joined with ", " in the
+// options' order. An unknown request has nothing to check against.
+func demoCheckQuestionAnswer(item demoFeedItem, selections []string) error {
+	if item == nil {
+		return nil
+	}
+	questions, _ := item["questions"].([]any)
+	if len(selections) != len(questions) {
+		return fmt.Errorf("feed.question.reply wants one answer per question: %d questions, %d answers", len(questions), len(selections))
+	}
+	for i, answer := range selections {
+		if answer == "" {
+			return fmt.Errorf("answer %d is empty", i+1)
+		}
+		q := questions[i].(map[string]any)
+		options, _ := q["options"].([]any)
+		labels := map[string]bool{}
+		for _, o := range options {
+			labels[o.(map[string]any)["label"].(string)] = true
+		}
+		// An option id is never an answer: the Mac wants the label or free text.
+		for _, o := range options {
+			if o.(map[string]any)["id"] == answer {
+				return fmt.Errorf("answer %d is an option id; the Mac expects the option's label or free text", i+1)
+			}
+		}
+		if labels[answer] {
+			continue
+		}
+		if q["multi_select"] == true && len(options) > 0 {
+			// A multi-select answer may be several labels joined; each part must be one.
+			all := true
+			for _, part := range strings.Split(answer, ", ") {
+				if !labels[part] {
+					all = false
+				}
+			}
+			if all {
+				continue
+			}
+		}
+		// Anything else is the custom answer's free text.
+	}
+	return nil
 }
 
 // workspaceRef is what the real workspace verbs answer with (TerminalController+

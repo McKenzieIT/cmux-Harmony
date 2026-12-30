@@ -1,6 +1,8 @@
 import { describe, expect, it } from '@ohos/hypium';
 import {
   allowsReadOnly,
+  composeQuestionSelections,
+  CUSTOM_ANSWER_ID,
   CmuxEvent,
   decodeEvent,
   decodeFeedList,
@@ -10,7 +12,8 @@ import {
   decodeWorkspaceList,
   FEED_KIND_PERMISSION,
   FEED_KIND_QUESTION,
-  primaryTerminal
+  primaryTerminal,
+  QuestionDraft
 } from '../main/ets/model/CmuxProtocol';
 import { asRecord, JsonRecord } from '../main/ets/common/Json';
 
@@ -185,6 +188,42 @@ export default function protocolTest() {
       expect(text).assertEqual('$ ls\nREADME.md\n$ ');
       expect(decodeSurfaceText(parse('{"text":""}'))).assertEqual('');
       expect(decodeSurfaceText(null)).assertEqual('');
+    });
+
+    it('composesAQuestionReplyAsOneStringPerQuestion', 0, () => {
+      // As cmux's own card composes it (FeedPanelView.composedAnswers): the picked
+      // options' labels in the options' order, and free text for a custom answer.
+      const result = decodeFeedList(parse(`{"revision":1,"items":[
+        { "id": "i1", "kind": "question", "status": "pending", "request_id": "r1",
+          "questions": [
+            { "id": "q1", "multi_select": true, "header": "", "prompt": "",
+              "options": [{ "id": "eslint", "label": "ESLint", "description": "" }, { "id": "prettier", "label": "Prettier", "description": "" }] },
+            { "id": "q2", "multi_select": false, "header": "", "prompt": "",
+              "options": [{ "id": "rebase", "label": "Rebase", "description": "" }, { "id": "merge", "label": "Merge", "description": "" }] }
+          ] }
+      ]}`));
+      const questions = result[0].questions;
+      const pick = (...ids: string[]): QuestionDraft => {
+        const draft: QuestionDraft = { optionIds: ids, customText: '' };
+        return draft;
+      };
+      // Nothing is sent until every question is answered.
+      expect(composeQuestionSelections(questions, [pick('prettier', 'eslint'), pick()])).assertNull();
+      expect(composeQuestionSelections(questions, [])).assertNull();
+      expect(composeQuestionSelections([], [])).assertNull();
+      // Labels, in the options' order whatever the picking order; never the ids.
+      const labels = composeQuestionSelections(questions, [pick('prettier', 'eslint'), pick('merge')]);
+      expect(labels !== null && labels.length === 2 && labels[0] === 'ESLint, Prettier' && labels[1] === 'Merge').assertTrue();
+      // A custom answer is the trimmed text; whitespace alone is no answer.
+      const custom: QuestionDraft = { optionIds: [CUSTOM_ANSWER_ID], customText: '  keep both  ' };
+      const mixed = composeQuestionSelections(questions, [pick('eslint'), custom]);
+      expect(mixed !== null && mixed[0] === 'ESLint' && mixed[1] === 'keep both').assertTrue();
+      const blank: QuestionDraft = { optionIds: [CUSTOM_ANSWER_ID], customText: '   ' };
+      expect(composeQuestionSelections(questions, [pick('eslint'), blank])).assertNull();
+      // Options left in the draft beside a custom answer do not count: the custom answer wins.
+      const both: QuestionDraft = { optionIds: [CUSTOM_ANSWER_ID, 'eslint'], customText: 'none' };
+      const won = composeQuestionSelections(questions, [both, pick('merge')]);
+      expect(won !== null && won[0] === 'none' && won[1] === 'Merge').assertTrue();
     });
 
     it('aReadOnlyPairingMayOnlySendWhatChangesNothing', 0, () => {

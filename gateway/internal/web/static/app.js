@@ -85,6 +85,7 @@
     collapseGroup: '收起分组',
     expandGroup: '展开分组',
     submit: '提交',
+    customAnswer: '其他（自己填写）',
     justNow: '刚刚',
     minutesAgo: '分钟前',
     hoursAgo: '小时前',
@@ -227,7 +228,8 @@
     // "Don't show again" for the full-screen-app notice, as the official app keeps it.
     altNoticeDismissed: lsGet(LS.altNotice) === '1',
     clientId: P.clientId({ getItem: lsGet, setItem: lsSet }),
-    selected: new Map(), // feed item id -> Set of option ids
+    /** feed item id -> one draft per question: { optionIds, customText }, like the native card */
+    drafts: new Map(),
     expanded: new Set(), // feed item ids whose tool input is shown in full
     refreshedAt: 0 // when the last full refresh started; see conn.onUpstream
   };
@@ -285,7 +287,7 @@
     if (readOnly) {
       // Phone-width mode reports a viewport, which re-lays the terminal out on the Mac.
       setPhoneWidth(false);
-      state.selected.clear();
+      state.drafts.clear();
     }
     renderHeader();
     renderScreen();
@@ -1394,11 +1396,14 @@
       btns.appendChild(modeButton(TEXT.modes.deny, 'deny', true));
       card.appendChild(btns);
     } else if (item.kind === P.FEED_KIND.QUESTION) {
-      const selected = state.selected.get(item.id) || new Set();
+      // One draft per question, like the native card and the Mac's own: picking an
+      // option or typing a custom answer, never both for the same question.
+      const drafts = itemDrafts(item);
       if (item.questions.length === 0 && item.questionPrompt !== '') {
         card.appendChild(el('div', 'q-prompt', item.questionPrompt));
       }
-      for (const q of item.questions) {
+      item.questions.forEach((q, qi) => {
+        const draft = drafts[qi];
         if (q.header !== '') {
           card.appendChild(el('div', 'q-head', q.header));
         }
@@ -1406,11 +1411,13 @@
           card.appendChild(el('div', 'q-prompt', q.prompt));
         }
         for (const o of q.options) {
-          const opt = el('button', 'opt' + (selected.has(o.id) ? ' sel' : ''));
+          const picked = draft.optionIds.indexOf(o.id) >= 0;
+          const opt = el('button', 'opt' + (picked ? ' sel' : ''));
           opt.type = 'button';
           opt.dataset.act = 'opt';
+          opt.dataset.q = String(qi);
           opt.dataset.opt = o.id;
-          opt.appendChild(el('span', 'mark', q.multiSelect ? (selected.has(o.id) ? '☑' : '☐') : (selected.has(o.id) ? '●' : '○')));
+          opt.appendChild(el('span', 'mark', q.multiSelect ? (picked ? '☑' : '☐') : (picked ? '●' : '○')));
           const main = el('span', 'opt-main');
           main.appendChild(el('span', '', o.label));
           if (o.description !== '') {
@@ -1419,11 +1426,25 @@
           opt.appendChild(main);
           card.appendChild(opt);
         }
-      }
+        // "Other": type the answer instead of picking one, as the official app's custom answer.
+        const custom = el('div', 'opt opt-custom');
+        const customOn = draft.optionIds.indexOf(P.CUSTOM_ANSWER_ID) >= 0;
+        custom.appendChild(el('span', 'mark', q.multiSelect ? (customOn ? '☑' : '☐') : (customOn ? '●' : '○')));
+        const input = el('input', 'input custom-input');
+        input.type = 'text';
+        input.autocomplete = 'off';
+        input.placeholder = TEXT.customAnswer;
+        input.value = draft.customText;
+        input.disabled = state.readOnly;
+        input.dataset.act = 'custom';
+        input.dataset.q = String(qi);
+        custom.appendChild(input);
+        card.appendChild(custom);
+      });
       const submit = el('button', 'btn primary', TEXT.submit);
       submit.type = 'button';
       submit.dataset.act = 'submit';
-      submit.disabled = state.readOnly || selected.size === 0;
+      submit.disabled = state.readOnly || P.composeQuestionSelections(item.questions, drafts) === null;
       card.appendChild(submit);
     } else if (item.kind === P.FEED_KIND.EXIT_PLAN) {
       if (item.planSummary !== '') {
@@ -1635,7 +1656,7 @@
 
   function dropFeedItem(id) {
     state.feed = state.feed.filter((item) => item.id !== id);
-    state.selected.delete(id);
+    state.drafts.delete(id);
     state.expanded.delete(id);
     feedPoller.kick();
     renderHeader();
@@ -1657,14 +1678,15 @@
     }
   }
 
+  /** Submits one string per question: the custom text, or the picked labels joined with ", " (as the Mac's own card). */
   async function submitQuestion(item) {
-    const selected = state.selected.get(item.id);
-    if (selected === undefined || selected.size === 0) {
+    const selections = P.composeQuestionSelections(item.questions, itemDrafts(item));
+    if (selections === null) {
       return;
     }
     const res = await conn.request('feed.question.reply', {
       request_id: item.requestId,
-      selections: Array.from(selected)
+      selections: selections
     });
     if (res.ok) {
       dropFeedItem(item.id);
@@ -1687,6 +1709,22 @@
       return;
     }
     const act = target.dataset.act;
+    if (act === 'custom') {
+      // Focusing the field chooses the custom answer, as on the official app;
+      // the typing itself arrives as input events. The card is not rebuilt
+      // here: that would replace the field that was just focused.
+      const qi = Number(target.dataset.q);
+      if (itemDrafts(item)[qi].optionIds.indexOf(P.CUSTOM_ANSWER_ID) < 0) {
+        pickOption(item, qi, P.CUSTOM_ANSWER_ID);
+        untickOptions(card, item, qi);
+        refreshSubmit(card, item);
+        const mark = target.closest('.opt').querySelector('.mark');
+        if (mark !== null) {
+          mark.textContent = item.questions[qi].multiSelect ? '☑' : '●';
+        }
+      }
+      return;
+    }
     if (act === 'open') {
       openTerminalFor(item);
     } else if (act === 'expand') {
@@ -1699,21 +1737,104 @@
     } else if (act === 'reply') {
       reply(item, target.dataset.mode);
     } else if (act === 'opt') {
-      let selected = state.selected.get(item.id);
-      if (selected === undefined) {
-        selected = new Set();
-        state.selected.set(item.id, selected);
-      }
-      const optionId = target.dataset.opt;
-      if (selected.has(optionId)) {
-        selected.delete(optionId);
-      } else {
-        selected.add(optionId);
-      }
+      pickOption(item, Number(target.dataset.q), target.dataset.opt);
       renderFeed();
     } else if (act === 'submit') {
       submitQuestion(item);
     }
+  }
+
+  /** Clears the ticks of a question's options in place, without rebuilding the card. */
+  function untickOptions(card, item, qi) {
+    card.querySelectorAll('[data-act="opt"][data-q="' + qi + '"]').forEach((opt) => {
+      opt.classList.remove('sel');
+      const mark = opt.querySelector('.mark');
+      if (mark !== null) {
+        mark.textContent = item.questions[qi].multiSelect ? '☐' : '○';
+      }
+    });
+    const customMark = card.querySelector('.opt-custom [data-act="custom"][data-q="' + qi + '"]');
+    if (customMark !== null) {
+      const mark = customMark.closest('.opt').querySelector('.mark');
+      if (mark !== null) {
+        mark.textContent = item.questions[qi].multiSelect ? '☐' : '○';
+      }
+    }
+  }
+
+  /** Enables or disables the card's submit button from the drafts, without rebuilding the card. */
+  function refreshSubmit(card, item) {
+    const submit = card.querySelector('[data-act="submit"]');
+    if (submit !== null) {
+      submit.disabled = state.readOnly || P.composeQuestionSelections(item.questions, itemDrafts(item)) === null;
+    }
+  }
+
+  /**
+   * Typing in a custom-answer field. The drafts change but the card is not
+   * rebuilt: that would replace the field being typed in. Instead the ticks
+   * and the submit button follow, in place.
+   */
+  function onFeedInput(ev) {
+    const target = ev.target.closest('[data-act="custom"]');
+    if (target === null) {
+      return;
+    }
+    const card = target.closest('.card');
+    const item = state.feed.find((it) => it.id === (card !== null ? card.dataset.itemId : ''));
+    if (item === undefined) {
+      return;
+    }
+    const qi = Number(target.dataset.q);
+    itemDrafts(item)[qi] = { optionIds: [P.CUSTOM_ANSWER_ID], customText: target.value };
+    untickOptions(card, item, qi);
+    const mark = target.closest('.opt').querySelector('.mark');
+    if (mark !== null) {
+      mark.textContent = item.questions[qi].multiSelect ? '☑' : '●';
+    }
+    refreshSubmit(card, item);
+  }
+
+  /** The item's drafts, one per question and in its order, made on first use. */
+  function itemDrafts(item) {
+    let drafts = state.drafts.get(item.id);
+    if (drafts === undefined || drafts.length !== item.questions.length) {
+      drafts = item.questions.map(() => ({ optionIds: [], customText: '' }));
+      state.drafts.set(item.id, drafts);
+    }
+    return drafts;
+  }
+
+  /** A question's draft with its option ids rebuilt; the list is replaced so the poll re-renders it. */
+  function setDraftOptionIds(item, qi, optionIds) {
+    const drafts = itemDrafts(item);
+    const draft = drafts[qi];
+    drafts[qi] = { optionIds: optionIds, customText: draft.customText };
+  }
+
+  /**
+   * Picking an option, as on the Mac's own card: a custom answer is let go
+   * (its text is kept for coming back), multi-select toggles, single-select
+   * is exclusive and tapping the choice again takes it back.
+   */
+  function pickOption(item, qi, optionId) {
+    const q = item.questions[qi];
+    const draft = itemDrafts(item)[qi];
+    let ids;
+    if (optionId === P.CUSTOM_ANSWER_ID) {
+      ids = [P.CUSTOM_ANSWER_ID];
+    } else if (q.multiSelect) {
+      ids = draft.optionIds.filter((id) => id !== P.CUSTOM_ANSWER_ID);
+      const at = ids.indexOf(optionId);
+      if (at >= 0) {
+        ids.splice(at, 1);
+      } else {
+        ids.push(optionId);
+      }
+    } else {
+      ids = draft.optionIds.length === 1 && draft.optionIds[0] === optionId ? [] : [optionId];
+    }
+    setDraftOptionIds(item, qi, ids);
   }
 
   // ---------------------------------------------------------------- pairing
@@ -2005,6 +2126,8 @@
       }
     });
     $('feed-list').addEventListener('click', onFeedClick);
+    // Typing in a custom-answer field is an input event, not a click.
+    $('feed-list').addEventListener('input', onFeedInput);
     $('btn-send').addEventListener('click', () => sendText(true));
     $('btn-paste').addEventListener('click', () => sendText(false));
     $('term-input').addEventListener('keydown', (ev) => {

@@ -1,10 +1,13 @@
 import {
+  composeQuestionSelections,
+  CUSTOM_ANSWER_ID,
   FeedItem,
   FeedOption,
   FeedQuestion,
   FEED_KIND_EXIT_PLAN,
   FEED_KIND_PERMISSION,
-  FEED_KIND_QUESTION
+  FEED_KIND_QUESTION,
+  QuestionDraft
 } from '../model/CmuxProtocol';
 import { truncate } from '../common/Format';
 import { AppStore } from '../store/AppStore';
@@ -45,8 +48,12 @@ export struct FeedItemCard {
   @Event onOpenTerminal: () => void = (): void => {
   };
   private store: AppStore = AppStore.instance;
-  /** Chosen option ids, one row per question (parallel to item.questions). */
-  @Local answers: string[][] = [];
+  /**
+   * One draft per question (parallel to item.questions): picked option ids,
+   * and the free text of the custom answer. Choosing an option clears the
+   * custom answer; typing one clears the options, as on the Mac's own card.
+   */
+  @Local drafts: QuestionDraft[] = [];
   @Local expanded: boolean = false;
   @Local sending: boolean = false;
   /** The plan-mode exit's inline feedback ("revise") box. */
@@ -64,12 +71,12 @@ export struct FeedItemCard {
 
   /** Realigned to the current questions: a replaced item may ask different ones. */
   private syncAnswers(): void {
-    if (this.answers.length !== this.item.questions.length) {
-      const rows: string[][] = [];
+    if (this.drafts.length !== this.item.questions.length) {
+      const rows: QuestionDraft[] = [];
       for (const q of this.item.questions) {
-        rows.push([]);
+        rows.push({ optionIds: [], customText: '' });
       }
-      this.answers = rows;
+      this.drafts = rows;
     }
   }
 
@@ -131,52 +138,55 @@ export struct FeedItemCard {
     if (q === undefined) {
       return;
     }
-    const prev = this.answers[questionIndex] ?? [];
-    let row: string[];
-    if (q.multiSelect) {
-      const at = prev.indexOf(optionId);
-      row = prev.slice();
+    const prev = this.drafts[questionIndex] ?? { optionIds: [], customText: '' };
+    let ids: string[];
+    if (optionId === CUSTOM_ANSWER_ID) {
+      // Typing my own answer: the options are let go; the text is kept.
+      ids = [CUSTOM_ANSWER_ID];
+    } else if (q.multiSelect) {
+      ids = prev.optionIds.filter((id: string): boolean => id !== CUSTOM_ANSWER_ID);
+      const at = ids.indexOf(optionId);
       if (at >= 0) {
-        row.splice(at, 1);
+        ids.splice(at, 1);
       } else {
-        row.push(optionId);
+        ids.push(optionId);
       }
     } else {
       // Single-select is exclusive; tapping the choice again takes it back.
-      row = prev.length === 1 && prev[0] === optionId ? [] : [optionId];
+      ids = prev.optionIds.length === 1 && prev.optionIds[0] === optionId ? [] : [optionId];
     }
-    const next = this.answers.slice();
-    next[questionIndex] = row;
-    this.answers = next;
+    this.setDraft(questionIndex, { optionIds: ids, customText: prev.customText });
   }
 
-  private answerFor(questionIndex: number): string[] {
-    return this.answers[questionIndex] ?? [];
+  private setDraft(questionIndex: number, draft: QuestionDraft): void {
+    const next = this.drafts.slice();
+    next[questionIndex] = draft;
+    this.drafts = next;
+  }
+
+  private draftFor(questionIndex: number): QuestionDraft {
+    return this.drafts[questionIndex] ?? { optionIds: [], customText: '' };
   }
 
   private isPicked(questionIndex: number, optionId: string): boolean {
-    return this.answerFor(questionIndex).indexOf(optionId) >= 0;
+    return this.draftFor(questionIndex).optionIds.indexOf(optionId) >= 0;
+  }
+
+  /** Choosing to type an answer clears the options; typing keeps that choice. */
+  private editCustom(questionIndex: number, text: string): void {
+    const prev = this.draftFor(questionIndex);
+    this.setDraft(questionIndex, { optionIds: [CUSTOM_ANSWER_ID], customText: text });
   }
 
   /** True when every question has an answer, so submit may fire. */
   private allAnswered(): boolean {
-    for (const row of this.answers) {
-      if (row.length === 0) {
-        return false;
-      }
-    }
-    return this.answers.length > 0;
+    return composeQuestionSelections(this.item.questions, this.drafts) !== null;
   }
 
   private async submit(): Promise<void> {
-    if (this.sending || !this.allAnswered()) {
+    const selections = composeQuestionSelections(this.item.questions, this.drafts);
+    if (this.sending || selections === null) {
       return;
-    }
-    const selections: string[] = [];
-    for (const row of this.answers) {
-      for (const id of row) {
-        selections.push(id);
-      }
     }
     this.sending = true;
     try {
@@ -419,7 +429,7 @@ export struct FeedItemCard {
                   .fontColor($r('app.color.text_primary'))
                   .layoutWeight(1)
               }
-              if (this.answerFor(qi).length > 0) {
+              if (this.draftFor(qi).optionIds.length > 0) {
                 Text('✓')
                   .fontSize(13)
                   .fontColor($r('app.color.status_ok'))
@@ -454,6 +464,25 @@ export struct FeedItemCard {
                 this.pick(qi, o.id);
               })
             }, (o: FeedOption): string => o.id)
+            // "Other": type the answer instead of picking one, like the official app's custom answer.
+            Row({ space: 8 }) {
+              Text(optionGlyph(q, this.isPicked(qi, CUSTOM_ANSWER_ID)))
+                .fontSize(16)
+                .fontColor($r('app.color.accent'))
+              TextInput({ text: this.draftFor(qi).customText, placeholder: $r('app.string.feed_custom_answer') })
+                .layoutWeight(1)
+                .height(38)
+                .fontSize(13)
+                .fontColor($r('app.color.text_primary'))
+                .backgroundColor($r('app.color.background'))
+                .borderRadius(8)
+                .enabled(!this.store.readOnly)
+                .onChange((value: string) => {
+                  this.editCustom(qi, value);
+                })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)

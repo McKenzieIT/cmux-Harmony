@@ -750,6 +750,22 @@ input {
   outline: 1.5px solid var(--accent);
 }
 
+/* The custom answer: a field on the option row's line, so it reads as one more choice. */
+.opt-custom {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.opt-custom.sel {
+  outline: none;
+}
+
+.custom-input {
+  height: 38px;
+  font-size: 13px;
+}
+
 /* ---------- toast ---------- */
 
 .toast {

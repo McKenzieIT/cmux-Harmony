@@ -140,12 +140,19 @@
 | kind | 字段 | 回复方法 |
 | --- | --- | --- |
 | `permissionRequest` | `request_id`、`tool_name`、`tool_input`（**恒为工具输入的 JSON 文本**，超过 8000 字符截断并置 `tool_input_truncated:true`） | `feed.permission.reply {"request_id","mode"}`，`mode` ∈ `once` / `always` / `all` / `bypass` / `deny` |
-| `question` | `request_id`、`questions:[{id, multi_select, header, prompt, options:[{id,label,description}]}]`（另有拍平的 `question_prompt`、`question_multi_select`、`question_options`，只是第一题的副本） | `feed.question.reply {"request_id","selections":[选项 id]}` |
+| `question` | `request_id`、`questions:[{id, multi_select, header, prompt, options:[{id,label,description}]}]`（另有拍平的 `question_prompt`、`question_multi_select`、`question_options`，只是第一题的副本） | `feed.question.reply {"request_id","selections":[string]}`——**每题一个字符串，按题目顺序**：选了"自己填写"就是去首尾空白的自由文本，否则是所选选项的**标签**（不是 id）按选项自身顺序用 `", "` 拼接（cmux 自己的卡片 `FeedPanelView.composedAnswers` 与 iOS 的 `AgentFeedQuestionAnswerBuilder` 都这样组）。见下文 |
 | `exitPlan` | `request_id`、`plan`（完整计划正文，≤8000 字节）、`plan_summary`（计划第一个非空行）、`default_mode`（五个值都合法，不要假设只有 `manual`） | `feed.exit_plan.reply {"request_id","mode","feedback"?}`，`mode` ∈ `ultraplan` / `bypassPermissions` / `autoAccept` / `manual` / `deny`；**`feedback` 只在有文字时带**——非 nil 的反馈在 Mac 上会变成"阻止并说明原因"的决策 |
 
 每条恒有 `id`（UUID，`event_id` 是同值别名）、`workstream_id`、`source`（`claude` / `codex` / …）、`created_at` / `updated_at`（ISO 8601，UTC）、`status`（`pending` / `resolved` / `expired` / `telemetry`）；`workspace_id` 与 `surface_id` 成对出现（能定位到终端时才有）。解码器暂未读取的字段：`plan`、`revision`、`context{last_user_message, assistant_preamble, plan_summary, tool_summary, permission_mode}`、`full_text_preview`、`tool_input_capabilities`、`pattern`。
 
 其它 `kind`（`toolUse`、`toolResult`、`userPrompt`、`assistantMessage`、`sessionStart`、`sessionEnd`、`stop`、`todos`）是遥测。**回复成功本地接口返回 `{"delivered":true}`**（`{"status":…, "item_id", "decision"}` 是手机数据面的形状）；参数缺失或非法 → `invalid_params`；**不查注册表**，过期或未知的 `request_id` 也返回 ok。**新的待处理项不会通过事件流通知**（`feed.changed` 只在官方通道），所以 App 轮询 `feed.list`。
+
+**提问的回复形状**（2026-12-31 读源码核对，`Sources/Feed/FeedPanelView.swift` 的 `composedAnswers`、`Packages/iOS/CmuxMobileShellUI/.../AgentFeedQuestionAnswerBuilder.swift`、本地处理函数 `TerminalController.swift` 的 `v2FeedQuestionReply`）：
+
+- `selections` 的长度等于题目数，每题一个字符串。多选题选了几个，就是这几个选项的 `label` 用 `", "` 连起来；单选题是一个 `label`。
+- 每题都可以改成"自己填写"：字符串是用户输入的自由文本（去首尾空白），Mac 上的卡片和 iOS 都在选项之外给一个"其他"输入框，输入即选中它并取消已选的选项。自由文本可以是任何内容，所以服务端不校验它是否匹配选项。
+- 两端此前发的是选项 id、且把所有题平铺进一个数组——那是错的，agent 收到的是 `["eslint","merge"]` 这样的 id 而不是标签。现在两端用同一个纯函数 `composeQuestionSelections(questions, drafts)`（原生在 `CmuxProtocol.ets`，网页版在 `proto.js`）组 `selections`，任何一题没答就返回空、不发；模拟 cmux 的 `feed.question.reply` 也按这个形状校验，发 id 会被 `invalid_params` 拒绝。
+- `v2FeedQuestionReply` 只检查 `request_id` 是字符串、`selections` 是字符串数组，所以形状错了服务端不会报错——这正是不对着真实 Mac 就看不出来的那种问题，连接测试的 2.12 要在 Mac 上看 agent 实际收到的回答。
 
 **条目只由真实 agent 经 cmux 的 hook 产生**（`cmux hooks feed --source <agent>`）；本地 socket 没有注入条目的方法。能从手机回复的三种都来自 Claude Code（权限请求、AskUserQuestion、ExitPlanMode；hook 由 cmux 的 wrapper 注入），Codex 在普通 TUI 下只有遥测、不出可回复的卡片。hook 最多等约 120 秒，超时回 `{}`、agent 退回自己终端里的提示——卡片出现后要尽快回复（来源：cmux 的 `docs/feed.md`，2026-12-30 读）。
 

@@ -119,6 +119,7 @@
     { "name": "home_loading", "value": "正在加载…" },
     { "name": "home_group_collapse", "value": "收起分组" },
     { "name": "home_group_expand", "value": "展开分组" },
-    { "name": "feed_revise_hint", "value": "要修改的地方，会作为原因发给 agent" }
+    { "name": "feed_revise_hint", "value": "要修改的地方，会作为原因发给 agent" },
+    { "name": "feed_custom_answer", "value": "其他（自己填写）" }
   ]
 }

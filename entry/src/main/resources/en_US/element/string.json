@@ -119,6 +119,7 @@
     { "name": "home_loading", "value": "Loading…" },
     { "name": "home_group_collapse", "value": "Collapse group" },
     { "name": "home_group_expand", "value": "Expand group" },
-    { "name": "feed_revise_hint", "value": "What to change — sent as reason" }
+    { "name": "feed_revise_hint", "value": "What to change — sent as reason" },
+    { "name": "feed_custom_answer", "value": "Other (type your answer)" }
   ]
 }
