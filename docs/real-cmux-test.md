@@ -9,7 +9,7 @@
 - [ ] Mac 上的网关是 **v0.2.0 或更新**：`cmux-harmony-gateway status` 显示版本。不是就重跑安装脚本再重启网关（见 Release 说明）。
 - [ ] cmux：设置 → Automation → Socket control mode = **Automation mode**。
 - [ ] 这台电脑与 Mac 在同一局域网；手机（或模拟器）也能到达 Mac。
-- [ ] 先跑只读探针，确认链路和形状：`CMUX_HARMONY_HOST=<mac> CMUX_HARMONY_PORT=9477 CMUX_HARMONY_TOKEN=<令牌> node tools/live-probe.js --seconds 15 --capture /tmp/capture.json`，结尾必须是 `no problems`。把 capture 过一遍原生解码器：`node tools/run-native-tests.js --capture /tmp/capture.json`。**capture 含真实终端内容，看完即删。**
+- [ ] 先跑只读探针，确认链路和形状：`CMUX_HARMONY_HOST=<mac> CMUX_HARMONY_PORT=9477 CMUX_HARMONY_TOKEN=<令牌> node tools/live-probe.js --seconds 15 --capture /tmp/capture.json --scrollback 600`，结尾必须是 `no problems`。`--scrollback 600` 顺手抓一帧"屏幕上方最新 600 行"的回看帧（纯只读），记下它报的字节数与 Mac 侧耗时，给以后的「回看历史」用。把 capture 过一遍原生解码器：`node tools/run-native-tests.js --capture /tmp/capture.json`。**capture 含真实终端内容，看完即删。**
 - [ ] 写操作只碰 cmux-Harmony 工作区和临时新建的「cmux-Harmony 测试」（见上文）。Mac 上当天不方便动 cmux-Harmony 工作区，就只做第 1 步。
 - [ ] 审批三项（2.11–2.13）要 cmux-Harmony 工作区里有一个**在 cmux 终端里启动的 Claude Code 会话**，权限模式不是 bypass：可回复的卡片只来自 Claude Code 的 hook（由 cmux 的 wrapper 注入）；Codex 等在普通 TUI 下只产生遥测，不出可回复的卡片（经 `cmux codex-teams` 启动的除外）。
 - [ ] 网关以 debug 级别运行，出问题时日志才有细节：`cmux-harmony-gateway run --log-level debug`。

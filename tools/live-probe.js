@@ -10,12 +10,17 @@
 // checked against what both clients expect.
 //
 //   CMUX_HARMONY_HOST=192.168.1.10 CMUX_HARMONY_PORT=9477 CMUX_HARMONY_TOKEN=… \
-//     node tools/live-probe.js [--seconds 10] [--capture FILE]
+//     node tools/live-probe.js [--seconds 10] [--capture FILE] [--scrollback N]
 //
 // With --capture the raw frames are written to FILE for
 // `node tools/run-native-tests.js --capture FILE`, which runs the same frames
 // through the native app's ArkTS decoders. A capture holds the Mac's real
 // terminal text: keep it out of the repository.
+//
+// --scrollback N fetches one frame of the newest N history rows above the
+// screen (anchor "screen" + max_scrollback_rows: N), the read a future
+// "look back" would make, and keeps the whole frame in the capture so both
+// decoders see a real scrollback_spans. It changes nothing on the Mac.
 
 const fs = require('fs');
 const path = require('path');
@@ -51,16 +56,20 @@ const READ_ONLY = {
 // ---------------------------------------------------------------- args
 
 function parseArgs(argv) {
-  const out = { seconds: 10, capture: '', replays: MAX_REPLAYS };
+  const out = { seconds: 10, capture: '', replays: MAX_REPLAYS, scrollback: 0 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--seconds') out.seconds = Number(argv[++i]);
     else if (a === '--replays') out.replays = Number(argv[++i]);
     else if (a === '--capture') out.capture = argv[++i];
     else if (a.startsWith('--capture=')) out.capture = a.slice('--capture='.length);
+    else if (a === '--scrollback') out.scrollback = Number(argv[++i]);
+    else if (a.startsWith('--scrollback=')) out.scrollback = Number(a.slice('--scrollback='.length));
     else if (a === '-h' || a === '--help') out.help = true;
   }
   if (!(out.seconds >= 0)) out.seconds = 10;
+  if (!(out.scrollback >= 1)) out.scrollback = 0;
+  else out.scrollback = Math.floor(out.scrollback);
   return out;
 }
 
@@ -70,7 +79,7 @@ const PORT = Number(process.env.CMUX_HARMONY_PORT || '9477');
 const TOKEN = process.env.CMUX_HARMONY_TOKEN || '';
 
 if (args.help || !HOST || !TOKEN) {
-  console.error('usage: CMUX_HARMONY_HOST=<mac> CMUX_HARMONY_PORT=<port> CMUX_HARMONY_TOKEN=<token> node tools/live-probe.js [--seconds N] [--replays N] [--capture FILE]');
+  console.error('usage: CMUX_HARMONY_HOST=<mac> CMUX_HARMONY_PORT=<port> CMUX_HARMONY_TOKEN=<token> node tools/live-probe.js [--seconds N] [--replays N] [--capture FILE] [--scrollback N]');
   process.exit(2);
 }
 
@@ -467,6 +476,24 @@ async function main() {
         capture.frames.replayUnlimited = { bytes: full.bytes, host_elapsed_ms: fullMs, scrollback_rows: ug ? ug.scrollbackRows : null };
         if (ug) ok('without max_scrollback_rows the same fetch is ' + full.bytes + ' bytes in ' + full.ms + ' ms with ' + ug.scrollbackRows + ' history rows (Mac capture ' + fullMs + ' ms vs ' + first.frame.result.host_elapsed_ms + ' ms)');
         else warn('unlimited replay gave no grid: ' + JSON.stringify(full.frame.error || full.frame.result).slice(0, 200));
+      }
+      if (grid && args.scrollback > 0 && !capture.frames.replayScrollback) {
+        // --scrollback N: the newest N history rows above the live screen, the
+        // read a "look back" makes. Kept whole in the capture, as a replay, so
+        // the native decoders run over a real scrollback_spans too.
+        const hist = await phone.send('mobile.terminal.replay', { surface_id: t.surfaceId, anchor, max_scrollback_rows: args.scrollback });
+        const hg = hist.frame.ok ? P.decodeReplay(hist.frame.result) : null;
+        const raw = hist.frame.ok ? hist.frame.result.render_grid : null;
+        const spans = raw && Array.isArray(raw.scrollback_spans) ? raw.scrollback_spans : null;
+        capture.frames.replayScrollback = { surface_id: t.surfaceId, title: t.ws.title, rows_asked: args.scrollback, bytes: hist.bytes, ms: hist.ms };
+        if (hg && spans && spans.length > 0) {
+          capture.frames.replays.push({ surface_id: t.surfaceId, title: t.ws.title + ' (scrollback)', anchor, params: { max_scrollback_rows: args.scrollback }, result: hist.frame.result, error: hist.frame.error });
+          const firstRow = spans[0].row;
+          const lastRow = spans[spans.length - 1].row;
+          ok('scrollback: newest ' + args.scrollback + ' rows of ' + JSON.stringify(t.ws.title) + ' are ' + hist.bytes + ' bytes in ' + hist.ms + ' ms (Mac capture ' + hist.frame.result.host_elapsed_ms + ' ms): ' + hg.scrollbackRows + ' rows, ' + spans.length + ' spans, span rows ' + firstRow + '..' + lastRow + ', anchor ' + JSON.stringify(raw.anchor) + ', history_rows ' + hg.historyRows);
+        } else {
+          warn('scrollback fetch gave no scrollback_spans (a terminal with no history, or cmux sent none): ' + JSON.stringify(hist.frame.error || { scrollback_rows: hg ? hg.scrollbackRows : null }).slice(0, 200));
+        }
       }
       if (grid) {
         // Fetching the same surface twice in a row: the content decides whether anything moved.

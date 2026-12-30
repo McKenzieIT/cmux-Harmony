@@ -182,8 +182,8 @@ Mac 上运行网关后，从局域网内任何装了 Node 的机器（不需要 
 
 ```sh
 CMUX_HARMONY_HOST=<mac> CMUX_HARMONY_PORT=9477 CMUX_HARMONY_TOKEN=<令牌> \
-  node tools/live-probe.js --seconds 10 --capture /tmp/capture.json   # 只读探针
+  node tools/live-probe.js --seconds 10 --capture /tmp/capture.json --scrollback 600   # 只读探针
 node tools/run-native-tests.js --capture /tmp/capture.json            # 原生 ArkTS 解码器过同一批帧
 ```
 
-探针只发白名单里的只读方法（`send()` 里硬编码），把每个应答过一遍网页版的真实解码器，检查字段类型、span 是否越界、时间戳单位、能力字符串等，并报告回滚限额带来的差别。capture 含真实终端文本，不要提交进仓库。cmux 更新后重跑这两条命令，就能知道线缆形状有没有变。
+探针只发白名单里的只读方法（`send()` 里硬编码），把每个应答过一遍网页版的真实解码器，检查字段类型、span 是否越界、时间戳单位、能力字符串等，并报告回滚限额带来的差别。`--scrollback 600` 另外抓一帧"屏幕上方最新 600 行"的回看（`anchor: "screen"` + `max_scrollback_rows: 600`，纯只读），整帧作为一条 replay 存进 capture，两端解码器因此也过一遍真实的 `scrollback_spans`——连接测试时顺手抓一帧，给以后的「回看历史」留真实形状。capture 含真实终端文本，不要提交进仓库。cmux 更新后重跑这两条命令，就能知道线缆形状有没有变。

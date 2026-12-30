@@ -128,7 +128,7 @@ cmux 的本地接口不推送终端内容，也不推送新的待审批项，所
 
 ## 对着真实的 cmux 核对
 
-`tools/live-probe.js` 是一个只读探针（Node，零依赖）：像手机一样连上网关，只发白名单里的只读方法，把每个应答过一遍网页版的真实解码器并报告不匹配之处（字段类型、span 越界、时间戳单位、能力、回滚限额的差别）。`--capture FILE` 把原始帧存下来，`node tools/run-native-tests.js --capture FILE` 再用 DevEco 的编译器转译原生 App 的 ArkTS 解码器过同一批帧，检查两端一致。用法见 [protocol.md 第 6 节](protocol.md)。2026-12-29 第一次对着真实 Mac 跑，抓出并修掉了四个模拟 cmux 看不出来的问题（见下文"真实 cmux 上发现的问题"）。
+`tools/live-probe.js` 是一个只读探针（Node，零依赖）：像手机一样连上网关，只发白名单里的只读方法，把每个应答过一遍网页版的真实解码器并报告不匹配之处（字段类型、span 越界、时间戳单位、能力、回滚限额的差别）。`--capture FILE` 把原始帧存下来，`node tools/run-native-tests.js --capture FILE` 再用 DevEco 的编译器转译原生 App 的 ArkTS 解码器过同一批帧，检查两端一致；`--scrollback N` 另抓一帧屏幕上方最新 N 行的回看帧（纯只读）一并存进去，两端解码器因此也见过真实的 `scrollback_spans`。用法见 [protocol.md 第 6 节](protocol.md)。2026-12-29 第一次对着真实 Mac 跑，抓出并修掉了四个模拟 cmux 看不出来的问题（见下文"真实 cmux 上发现的问题"）。
 
 ## 终端渲染
 
