@@ -16,8 +16,8 @@ Both do the same thing: see the workspaces and terminal screens of the cmux on y
 | Part | State |
 | --- | --- |
 | Gateway on the Mac (Go) | All automated tests pass; **has talked to a real cmux** (a read-only probe over the LAN checked both clients' decoders and surfaced four problems only a real cmux shows) |
-| Web client | Verified feature by feature in a browser against a fake cmux: pairing (including read-only pairing), workspace list, workspace management (create, rename, pin, close), terminal screen, input, keys, switching terminals, approvals, phone-width mode, read-only mode |
-| Native HarmonyOS app | Verified feature by feature on a HarmonyOS 7.0 emulator against a fake cmux: pairing (typed in, a link with the read-only flag, kept across relaunches), workspace list, workspace management (create, rename, pin, close, with the action sheet gated by capabilities), terminal screen (opens the focused terminal), keys, input with the soft keyboard, switching terminals, approvals, phone-width mode, read-only mode (no input, approvals disabled, no management entries, badge toggles), unpairing, the scan screen; 59 unit tests pass. The small interactions of the feed cards and the list (exclusive single-select questions with submit gated on every question being answered, an Allow-once primary button with an overflow sheet for permissions, a plan exit led by the default mode plus Revise feedback, mark read/unread in the row menu, grouped list with per-phone collapse, a loading state distinct from empty, reopening on the terminal last looked at, a font HUD while pinching, clipboard paste in the key bar) were each verified on the emulator too. On a HarmonyOS 7.0 phone (HUAWEI Pura 80 Ultra, reaching the fake cmux on this computer through a reverse USB port forward) these were checked item by item: install and pairing (typed in, read-only switch, kept across a killed process), the workspace list, a 153-column terminal (fixed font, sideways panning, phone-width re-lay to 46 columns), a not-ready terminal recovering, the approvals page and action sheet, every page in dark mode, disconnect in the background and resume in the foreground, and the polling rhythm (2.5 s idle, about twice a second while changing, 3 ms after input) |
+| Web client | Verified feature by feature in a browser against a fake cmux, in both dark and light mode: pairing (including read-only pairing), workspace list (groups, search, unread filter, group management), workspace management (create, rename, pin, mark read/unread, close), terminal screen, input, key bar, switching and creating terminals, scrolling back through history, the approvals timeline, todo lists, the notifications page, phone-width mode, read-only mode |
+| Native HarmonyOS app | Verified feature by feature on a HarmonyOS 7.0 emulator against a fake cmux: pairing (typed in, a link with the read-only flag, kept across relaunches), workspace list, workspace management (create, rename, pin, close, with the action sheet gated by capabilities), terminal screen (opens the focused terminal), keys, input with the soft keyboard, switching terminals, approvals, phone-width mode, read-only mode (no input, approvals disabled, no management entries, badge toggles), unpairing, the scan screen; 75 unit tests pass (the web client's logic has its own JS tests). The small interactions of the feed cards and the list (exclusive single-select questions with submit gated on every question being answered, an Allow-once primary button with an overflow sheet for permissions, a plan exit led by the default mode plus Revise feedback, mark read/unread in the row menu, grouped list with per-phone collapse, a loading state distinct from empty, reopening on the terminal last looked at, a font HUD while pinching, clipboard paste in the key bar) were each verified on the emulator too, as was the batch aligned with the official iOS app: search and the unread filter, the terminal menu (new terminal, view as text, Mac surfaces), the key bar (sticky modifiers, configurable), scrolling back through history, the full-screen-app notice, the approvals timeline, the unread count on the back button, group management, todo lists and the notifications page. On a HarmonyOS 7.0 phone (HUAWEI Pura 80 Ultra, reaching the fake cmux on this computer through a reverse USB port forward) these were checked item by item: install and pairing (typed in, read-only switch, kept across a killed process), the workspace list, a 153-column terminal (fixed font, sideways panning, phone-width re-lay to 46 columns), a not-ready terminal recovering, the approvals page and action sheet, every page in dark mode, disconnect in the background and resume in the foreground, and the polling rhythm (2.5 s idle, about twice a second while changing, 3 ms after input) |
 
 Checked against a real cmux: connecting and pairing, the workspace list (with groups), terminal grids (real, CJK-heavy content), the approval list, the event stream, error codes. **Not yet checked on a real cmux**: writes — sending input, answering approvals, creating / closing / renaming workspaces — because they change the Mac's workspaces: they need you present, and touch only the cmux-Harmony workspace plus a throwaway test workspace. The checklist is [docs/real-cmux-test.md](docs/real-cmux-test.md) (Chinese).
 
@@ -41,16 +41,20 @@ cmux's iOS app connects through a cmux account, cloud-issued pairing grants and 
 
 - Pair by scanning a QR code, or by typing the token
 - **Read-only pairing**: watch without changing anything on the Mac — no selecting workspaces, no input, no answering approvals; the connection layer refuses such requests outright. For checking on agents while someone is working at the Mac
-- Workspace list: grouped like the Mac sidebar (a header per group standing for its anchor workspace, member rows indented under it, ungrouped rows in between, in the Mac's order), collapsed per phone; title, unread count (the whole group's while collapsed), pinned, last activity, preview; same-named workspaces show their directory
-- Workspace management: create, rename, pin, close (entries shown per cmux's capabilities, the same gates the official iOS client uses)
-- Terminal screen rendered from the character grid cmux returns, including CJK and emoji; zoom; switch between terminals; opening a workspace shows the terminal the Mac has focused
+- Workspace list: grouped like the Mac sidebar (a header per group standing for its anchor workspace, member rows indented under it, ungrouped rows in between, in the Mac's order), collapsed per phone; search and an "unread" filter (flat, pinned first, while filtering); title, unread count (the whole group's while collapsed), pinned, last activity, preview; same-named workspaces show their directory
+- Workspace management: create, rename, pin, mark read/unread, close (entries shown per cmux's capabilities, the same gates the official iOS client uses)
+- Group management: pin, rename, create a workspace in a group, ungroup (keeping the workspaces) or delete it (closing them, with a confirmation); move a workspace to another group, out of its group, make it the group's header, or start a new group with it
+- Terminal screen rendered from the character grid cmux returns, including CJK and emoji; zoom; the terminal menu switches and creates terminals (a split) and offers "view as text"; opening a workspace shows the terminal last looked at, else the one the Mac has focused
+- Scrollback: scroll up or tap ↑ to read what scrolled off the screen, fetched from the Mac on demand (500 → 4000 rows step by step); the picture stays still while you read and the live screen returns at the bottom
+- Key bar: ⌃ ⌥ ⌘ ⇧ sticky modifiers, Esc / Tab / ⏎ / Ctrl-C / Ctrl-D / arrows / Home / End / PgUp / PgDn / symbols / paste, each key showable, hideable and reorderable (native app and web client alike)
 - "Phone width": have cmux re-lay the terminal out for the phone's width, so whole lines are visible at a readable size
-- Send text (bracketed paste + submit) and keys such as Esc / Ctrl-C / Tab / arrows / Backspace
-- Approvals: permission requests (allow once / always / all / deny), answer questions, exit plan mode
+- Send text (bracketed paste + submit) and keys; a notice with the way out while a full-screen app (Claude Code, codex…) owns the terminal
+- Approvals timeline: pending permission requests (allow once / always / deny, with allow all / bypass under More), questions (exclusive single choice, custom answers, submit once every question is answered), plan exits (the agent's default mode leads, with a Revise field); answered rows stay in place with their outcome, and an offline banner marks the cached rows when the Mac cannot be reached
+- Todo lists: a workspace's todo surface drawn as the checklist it carries — change states, edit, add and remove items, switch the status lane
+- Notifications: the Mac's notifications by day with an unread badge; mark read, dismiss, mark all read
 
 **Planned**
 
-- Todo lists and notification lists
 - `wss://` encryption, mDNS auto-discovery of the gateway
 - Adapter for cmux 2.0 (cmux-next)
 
@@ -120,7 +124,7 @@ node tools/run-native-tests.js --capture /tmp/capture.json  # the native app's A
 **Native app** (needs DevEco Studio 26.0.1; set `DEVECO_CLI_STUDIO_PATH` to its install folder):
 
 ```sh
-scripts/ci.sh            # gateway tests + native compile + 49 unit tests + signed package
+scripts/ci.sh            # gateway tests + native compile + unit tests + signed package
 scripts/ci.sh device     # the above, then install, launch, screenshot and log on a connected phone
 scripts/ci.sh emulator   # the above on a HarmonyOS 7.0 emulator (downloads the image on first use)
 ```
@@ -130,7 +134,8 @@ Unit tests live in `entry/src/test` (character widths, clustering, grid model, p
 ## Known limitations
 
 - The terminal screen is **polled**, not pushed: cmux's local socket does not stream terminal content. It refreshes about every 0.35 s while things change and backs off to 2.5 s when idle.
-- The terminal page shows the live screen only; you cannot scroll back into history. A real cmux's scrollback runs to thousands of rows (1–2 MB per fetch), so the clients ask for the screen only (`max_scrollback_rows: 0`); loading history on demand is future work.
+- Scrolling back is a snapshot fetched on demand: 500 rows at first, doubling to 4000 as you reach the top; the live polls pause while you read and resume at the bottom. A real cmux's scrollback runs to thousands of rows (1–2 MB per 4000), so the live polls still ask for the screen only (`max_scrollback_rows: 0`).
+- Todo items cannot be reordered by dragging; notifications cannot be marked unread (the local socket has no verb for it).
 - On a wide terminal (more than about 80 columns) the phone uses a fixed font size by default and you scroll sideways. For whole lines at a readable size, switch on "phone width": cmux re-lays that terminal out for the phone. The cost is that the terminal you are watching also becomes phone-width on the Mac while you watch it (it returns to normal a few seconds after you stop).
 - No background notifications: the page or app disconnects in the background and resumes when it comes back.
 
