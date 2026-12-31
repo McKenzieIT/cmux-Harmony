@@ -8,6 +8,7 @@ import { PlacedCluster, layoutSpan } from '../core/terminal/Cluster';
 import { DEFAULT_FIT, DEFAULT_FONT } from '../core/terminal/DisplayStore';
 import { PhoneGrid, ViewportReport, phoneGrid, supportsSharedSizing, viewportReport } from '../core/terminal/SharedSizing';
 import { GridStyle, Workspace, WorkspaceSurface, WorkspaceTerminal, decodeReplay } from '../model/CmuxProtocol';
+import { badgeCount, unreadWorkspaceCount } from '../model/WorkspaceSections';
 import { RES } from '../common/Res';
 import { AppStore, describeError } from '../store/AppStore';
 
@@ -43,6 +44,8 @@ const LAYOUT_CACHE_MAX: number = 8192;
 @ComponentV2
 export struct TerminalView {
   private store: AppStore = AppStore.instance;
+  /** The stack this page was pushed on; the title bar's back button pops it. */
+  @Param stack: NavPathStack = new NavPathStack();
   private model: GridModel = new GridModel();
   private ctx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   /**
@@ -1231,10 +1234,78 @@ export struct TerminalView {
     .backgroundColor($r('app.color.surface'))
   }
 
+  /**
+   * The title bar, drawn here rather than by the system so the back button
+   * can fold in the count of other unread workspaces ("‹ 3"), as the official
+   * app's WorkspaceBackButton does. The badge is a small mono circle: the
+   * theme's text colour on the page colour, so it reads on either.
+   */
+  @Builder
+  titleBar() {
+    Row({ space: 6 }) {
+      Row({ space: 4 }) {
+        Text('‹')
+          .fontSize(28)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+        if (this.otherUnread() > 0) {
+          Text(badgeCount(this.otherUnread()))
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.background'))
+            .backgroundColor($r('app.color.text_primary'))
+            .borderRadius(9)
+            .height(18)
+            .constraintSize({ minWidth: 18 })
+            .padding({ left: 5, right: 5 })
+            .textAlign(TextAlign.Center)
+        }
+      }
+      .height(40)
+      .padding({ left: 8, right: 8 })
+      .alignItems(VerticalAlign.Center)
+      .accessibilityText(this.otherUnread() > 0
+        ? RES.string('terminal_back_unread', this.otherUnread()) : RES.string('terminal_back'))
+      .onClick(() => {
+        this.navigateBack();
+      })
+      Text(this.store.openedTitle)
+        .fontSize(17)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({ left: 4, right: 16, top: 4, bottom: 4 })
+    .backgroundColor($r('app.color.surface'))
+    .alignItems(VerticalAlign.Center)
+  }
+
+  /** Workspaces other than the open one with unread activity. */
+  private otherUnread(): number {
+    return unreadWorkspaceCount(this.store.workspaces, this.store.openedWorkspaceId);
+  }
+
+  /** What the back button and the system back do, in the same order. */
+  private navigateBack(): void {
+    if (this.keysOpen) {
+      this.keysOpen = false;
+      return;
+    }
+    if (this.showingMacSurface()) {
+      this.store.openedMacSurfaceId = '';
+      return;
+    }
+    this.stack.pop();
+  }
+
   build() {
     NavDestination() {
       Stack({ alignContent: Alignment.Bottom }) {
         Column() {
+          this.titleBar()
           // Wraps onto a second line on a narrow phone instead of cutting the last switch off.
           Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
             Button($r('app.string.terminal_switch'))
@@ -1464,15 +1535,11 @@ export struct TerminalView {
       .height('100%')
     }
     .backgroundColor($r('app.color.background'))
-    .title(this.store.openedTitle)
+    .hideTitleBar(true)
     .onBackPressed((): boolean => {
       // Back from a Mac surface's card returns to the terminal that was being watched.
-      if (this.keysOpen) {
-        this.keysOpen = false;
-        return true;
-      }
-      if (this.showingMacSurface()) {
-        this.store.openedMacSurfaceId = '';
+      if (this.keysOpen || this.showingMacSurface()) {
+        this.navigateBack();
         return true;
       }
       return false;

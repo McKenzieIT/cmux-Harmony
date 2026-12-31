@@ -1,15 +1,21 @@
 import { describe, expect, it } from '@ohos/hypium';
-import { Workspace, WorkspaceGroup } from '../main/ets/model/CmuxProtocol';
+import { Workspace, WorkspaceGroup, WorkspaceTerminal } from '../main/ets/model/CmuxProtocol';
 import {
+  badgeCount,
+  filterIsActive,
+  filterWorkspaceSections,
+  groupOfWorkspace,
   lastPathSegment,
   NO_WORKSPACE,
   projectWorkspaceSections,
   SECTION_GROUP,
+  unreadWorkspaceCount,
+  WorkspaceFilter,
   WorkspaceSection
 } from '../main/ets/model/WorkspaceSections';
 
 function ws(id: string, title: string, groupId: string = '', unread: number = 0, pinned: boolean = false,
-  directory: string = ''): Workspace {
+  directory: string = '', preview: string = '', terminals: WorkspaceTerminal[] = []): Workspace {
   const w: Workspace = {
     id: id,
     title: title,
@@ -18,10 +24,10 @@ function ws(id: string, title: string, groupId: string = '', unread: number = 0,
     hasUnread: unread > 0,
     unreadCount: unread,
     lastActivityAt: 0,
-    preview: '',
+    preview: preview,
     currentDirectory: directory !== '' ? directory : '~/w/' + id,
     groupId: groupId,
-    terminals: [],
+    terminals: terminals,
     macSurfaces: []
   };
   return w;
@@ -179,6 +185,72 @@ export default function workspaceSectionsTest() {
       expect(lastPathSegment('~')).assertEqual('~');
       expect(lastPathSegment('/')).assertEqual('/');
       expect(lastPathSegment('')).assertEqual('');
+    });
+
+    it('narrowsTheListFlatPinnedFirstOnNamePreviewDirectoryTerminalOrGroup', 0, () => {
+      // A query, as the official app's matchesQuery; while one is active the
+      // list is a flat run of matching rows (pinned first) with no headers.
+      const groups: WorkspaceGroup[] = [grp('g1', '工作', 'a1', ['a1', 'm1'])];
+      const postgres: WorkspaceTerminal = { surfaceId: 't-pg', title: 'Postgres', isFocused: false };
+      const zsh: WorkspaceTerminal = { surfaceId: 't-z', title: 'zsh', isFocused: false };
+      const list: Workspace[] = [
+        ws('a1', 'api-server', 'g1', 0, false, '', 'Tests passed', [zsh]),
+        ws('m1', 'm1', 'g1', 0, false, '~/work/m1', '', [zsh, postgres]),
+        ws('u1', 'api-client', '', 0, true),
+        ws('u2', 'API docs', '', 1)
+      ];
+      const filter = (query: string, unreadOnly: boolean): WorkspaceSection[] => {
+        const f: WorkspaceFilter = { query: query, unreadOnly: unreadOnly };
+        return filterWorkspaceSections(list, groups, f);
+      };
+      expect(filterIsActive({ query: '', unreadOnly: false })).assertFalse();
+      expect(filterIsActive({ query: '   ', unreadOnly: false })).assertFalse();
+      expect(filterIsActive({ query: '', unreadOnly: true })).assertTrue();
+      expect(filterIsActive({ query: ' api ', unreadOnly: false })).assertTrue();
+      // Case-insensitive on the title; the pinned match comes first though the Mac lists it last.
+      expect(outline(filter('api', false))).assertEqual('u1 a1 u2');
+      expect(outline(filter('API', false))).assertEqual('u1 a1 u2');
+      // Preview, terminal title and directory.
+      expect(outline(filter('tests', false))).assertEqual('a1');
+      expect(outline(filter('postgres', false))).assertEqual('m1');
+      expect(outline(filter('work/m1', false))).assertEqual('m1');
+      // The group's name finds every member, as plain rows.
+      expect(outline(filter('工作', false))).assertEqual('a1 m1');
+      expect(filter('工作', false)[0].group === null).assertTrue();
+      // Trimmed; spaces alone do not narrow (the list stays grouped, see filterIsActive).
+      expect(outline(filter('  api  ', false))).assertEqual('u1 a1 u2');
+      expect(outline(filter('   ', false))).assertEqual('u1 a1 m1 u2');
+      // Unread only: the matching rows in the Mac's order.
+      expect(outline(filter('', true))).assertEqual('u2');
+      expect(outline(filter('api', true))).assertEqual('u2');
+      // Nothing matches: nothing shown.
+      expect(filter('nope', false).length).assertEqual(0);
+      // A row with no title is named by its directory, as the row shows it.
+      const untitled: Workspace[] = [ws('p', '', '', 0, false, '~/proj/x')];
+      expect(outline(filterWorkspaceSections(untitled, [], { query: 'proj', unreadOnly: false }))).assertEqual('p');
+      // Same names among the matches show their directory.
+      const twins: Workspace[] = [ws('h1', 'cmux', '', 0, false, '~/a/cmux'), ws('h2', 'cmux', '', 0, false, '~/b/cmux')];
+      expect(outline(filterWorkspaceSections(twins, [], { query: 'cmux', unreadOnly: false }))).assertEqual('h1* h2*');
+    });
+
+    it('findsTheGroupOfAWorkspaceByTheProjectionsRule', 0, () => {
+      const groups: WorkspaceGroup[] = [grp('g1', '工作', 'a1', ['a1', 'm9']), grp('g-empty', '归档', 'g-empty', [], false, false, true)];
+      const byId = groupOfWorkspace(ws('a1', 'a1', 'g1'), groups);
+      expect(byId !== null && byId.name === '工作').assertTrue();
+      // Listed as a member though its group_id does not say so.
+      const listed = groupOfWorkspace(ws('m9', 'm9'), groups);
+      expect(listed !== null && listed.name === '工作').assertTrue();
+      expect(groupOfWorkspace(ws('u', 'u'), groups) === null).assertTrue();
+      expect(groupOfWorkspace(ws('x', 'x', 'g-empty'), groups) === null).assertTrue();
+    });
+
+    it('countsTheOtherUnreadWorkspacesForTheBackButtonAndCapsTheBadge', 0, () => {
+      const list: Workspace[] = [ws('a', 'a', '', 1), ws('b', 'b'), ws('c', 'c', '', 2), ws('d', 'd', '', 1)];
+      expect(unreadWorkspaceCount(list, 'a')).assertEqual(2);
+      expect(unreadWorkspaceCount(list, '')).assertEqual(3);
+      expect(badgeCount(3)).assertEqual('3');
+      expect(badgeCount(99)).assertEqual('99');
+      expect(badgeCount(100)).assertEqual('99+');
     });
   });
 }

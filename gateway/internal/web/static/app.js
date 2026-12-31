@@ -20,6 +20,8 @@
   };
   const WS_IDLE_MS = 10000;
   const FEED_POLL_MS = 1500;
+  /** The whole feed timeline is bigger than the pending list, so it is refetched less often, and only while shown. */
+  const TIMELINE_POLL_MS = 5000;
   const RECONNECT_MIN_MS = 1000;
   const RECONNECT_MAX_MS = 15000;
   const REQUEST_TIMEOUT_MS = 20000;
@@ -117,6 +119,15 @@
     keysTitle: '键位栏',
     keysHint: '打开的键显示在终端上方的键位栏里；用箭头调整顺序。',
     keysReset: '恢复默认',
+    searchEmpty: '没有匹配的工作区',
+    unreadEmpty: '没有未读的工作区',
+    showAll: '显示全部',
+    feedTimelineEmpty: '还没有请求',
+    feedLoading: '正在加载…',
+    conclusions: {
+      expired: '已过期', once: '已允许一次', always: '始终允许', all: '全部允许', bypass: '已跳过权限',
+      denied: '已拒绝', revised: '已退回修改', approved: '已批准', answered: '已回答'
+    },
     keyNames: {
       control: 'Control', alternate: 'Option（Alt）', command: 'Command', shift: 'Shift', paste: '粘贴',
       tab: 'Tab', escape: 'Esc', return: '回车', ctrlC: 'Ctrl-C（中断）', ctrlD: 'Ctrl-D（结束输入）',
@@ -230,12 +241,22 @@
     // In the Mac's order (mobile.workspace.list), pinned rows already in front; never reordered here.
     workspaces: [],
     groups: [],
-    // The list as it is shown: group headers and rows, projected from workspaces and groups.
+    // The list as it is shown: group headers and rows, projected from workspaces and groups;
+    // a flat run of matching rows (pinned first) while a search or the unread filter narrows it.
     sections: [],
+    query: '',
+    unreadOnly: false,
     // Which groups this browser keeps collapsed. Local state: the Mac's is_collapsed
     // seeds a group the first time it is seen, then this decides, and nothing goes back.
     collapsed: loadCollapsed(),
     feed: [],
+    // The approvals page as a timeline (like the official app's feed): every
+    // actionable row, settled ones included with what they were decided. Only
+    // fetched while the page shows it; feed stays the pending rows for the badge.
+    timeline: [],
+    timelineLoaded: false,
+    feedUnavailable: false,
+    pendingOnly: false,
     screen: 'pair',
     opened: { workspaceId: '', surfaceId: '', title: '', macSurfaceId: '' },
     fitWidth: lsGet(LS.fit) !== '0',
@@ -320,8 +341,16 @@
     return state.workspaces.find((ws) => ws.id === state.opened.workspaceId) || null;
   }
 
+  /** The list as it is shown: grouped, or flat while a search or filter narrows it. */
   function rebuildSections() {
-    state.sections = P.projectWorkspaceSections(state.workspaces, state.groups, state.collapsed);
+    const filter = { query: state.query, unreadOnly: state.unreadOnly };
+    state.sections = P.filterIsActive(filter)
+      ? P.filterWorkspaceSections(state.workspaces, state.groups, filter)
+      : P.projectWorkspaceSections(state.workspaces, state.groups, state.collapsed);
+  }
+
+  function filterActive() {
+    return P.filterIsActive({ query: state.query, unreadOnly: state.unreadOnly });
   }
 
   function saveCollapsed() {
@@ -587,6 +616,10 @@
     await refreshFeed();
     return FEED_POLL_MS;
   });
+  const timelinePoller = new P.PeriodicPoller(async () => {
+    await refreshTimeline();
+    return TIMELINE_POLL_MS;
+  });
 
   const term = {
     model: new P.GridModel(),
@@ -605,6 +638,9 @@
     state.refreshedAt = Date.now();
     await refreshWorkspaces();
     await refreshFeed();
+    if (state.screen === 'feed') {
+      await refreshTimeline();
+    }
   }
 
   async function refreshWorkspaces() {
@@ -638,6 +674,36 @@
       }
     } else if (res.error && res.error.code === 'method_not_found') {
       state.feed = [];
+    }
+  }
+
+  /** The whole timeline; only while the approvals page shows it. */
+  async function refreshTimeline() {
+    if (!ready()) {
+      return;
+    }
+    const res = await conn.request('feed.list', { pending_only: false });
+    if (res.ok) {
+      state.timeline = P.decodeFeedList(res.result);
+      state.timelineLoaded = true;
+      state.feedUnavailable = false;
+    } else if (res.error && res.error.code === 'method_not_found') {
+      // A cmux that predates the feed: the page says so instead of showing an empty timeline.
+      state.feedUnavailable = true;
+      state.timelineLoaded = true;
+    }
+    if (state.screen === 'feed') {
+      renderFeed();
+    }
+  }
+
+  /** The approvals page came on screen (or left): keep the timeline fresh from now on, or stop. */
+  function showTimeline(wanted) {
+    if (wanted) {
+      timelinePoller.start(TIMELINE_POLL_MS);
+      timelinePoller.kick();
+    } else {
+      timelinePoller.stop();
     }
   }
 
@@ -1039,6 +1105,12 @@
 
     const paired = state.token !== '';
     $('nav-back').classList.toggle('hidden', state.screen !== 'terminal' && state.screen !== 'feed');
+    // On the terminal page the back button carries how many other workspaces are unread.
+    const others = state.screen === 'terminal' ? P.unreadWorkspaceCount(state.workspaces, state.opened.workspaceId) : 0;
+    const backBadge = $('nav-back-badge');
+    backBadge.textContent = P.badgeCount(others);
+    backBadge.classList.toggle('hidden', others === 0);
+    $('nav-back').setAttribute('aria-label', others > 0 ? '返回，' + others + ' 个未读工作区' : '返回');
     $('nav-refresh').classList.toggle('hidden', state.screen !== 'list');
     const ro = $('nav-ro');
     ro.classList.toggle('hidden', !paired || state.screen === 'pair');
@@ -1094,6 +1166,8 @@
     } else {
       term.poller.stop();
     }
+    // The timeline is only kept fresh while the approvals page shows it.
+    showTimeline(name === 'feed' && state.connState === 'connected');
     render();
   }
 
@@ -1106,6 +1180,16 @@
     const list = $('workspace-list');
     list.textContent = '';
     $('ws-empty').classList.toggle('hidden', state.workspaces.length > 0);
+    // The query or the unread filter hid every row. A filter that hides
+    // everything offers the way back; a query that matches nothing only says
+    // so, as "show all" would not help it.
+    const searching = state.query.trim() !== '';
+    const filteredEmpty = state.workspaces.length > 0 && filterActive() && state.sections.length === 0;
+    $('ws-filter-empty').classList.toggle('hidden', !filteredEmpty);
+    $('ws-filter-empty-text').textContent = searching ? TEXT.searchEmpty : TEXT.unreadEmpty;
+    $('ws-show-all').classList.toggle('hidden', searching);
+    $('ws-unread').classList.toggle('on', state.unreadOnly);
+    $('ws-unread').setAttribute('aria-pressed', state.unreadOnly ? 'true' : 'false');
     for (const s of state.sections) {
       if (s.kind === P.SECTION_GROUP) {
         list.appendChild(renderGroupHeader(s));
@@ -1351,13 +1435,86 @@
     }
   }
 
+  /**
+   * The approvals as a timeline: the pending rows as cards that can be
+   * answered, the settled ones as dimmed rows with their conclusion (an
+   * hourglass for an expired one). While the Mac cannot be reached, the rows
+   * last synced stay under an "offline" banner so they are not mistaken for live.
+   */
   function renderFeed() {
     const list = $('feed-list');
     list.textContent = '';
-    $('feed-empty').classList.toggle('hidden', state.feed.length > 0);
-    for (const item of state.feed) {
-      list.appendChild(renderCard(item));
+    $('feed-pending').classList.toggle('on', state.pendingOnly);
+    $('feed-pending').setAttribute('aria-pressed', state.pendingOnly ? 'true' : 'false');
+    $('feed-unavailable').classList.toggle('hidden', !state.feedUnavailable);
+    const loading = !state.timelineLoaded && !state.feedUnavailable;
+    $('feed-empty').classList.toggle('hidden', loading || state.feedUnavailable || feedRows().length > 0);
+    $('feed-empty').textContent = state.pendingOnly ? '没有待处理的请求' : TEXT.feedTimelineEmpty;
+    const offline = state.timeline.length > 0 && !ready();
+    $('feed-offline').classList.toggle('hidden', !offline || state.feedUnavailable);
+    if (loading) {
+      list.appendChild(el('div', 'empty', TEXT.feedLoading));
+      return;
     }
+    for (const item of feedRows()) {
+      list.appendChild(item.status === 'pending' ? renderCard(item) : renderSettledRow(item));
+    }
+  }
+
+  /** The rows on screen: the pending list, or the whole timeline. */
+  function feedRows() {
+    return state.pendingOnly ? state.feed : state.timeline;
+  }
+
+  /** A row by id, whether it is on screen from the pending list or from the timeline. */
+  function feedItemById(id) {
+    return state.feed.find((it) => it.id === id) || state.timeline.find((it) => it.id === id) || undefined;
+  }
+
+  function epochSeconds(iso) {
+    const ms = Date.parse(iso);
+    return isNaN(ms) ? 0 : Math.floor(ms / 1000);
+  }
+
+  /** An answered or expired request: it keeps its place in the timeline with its conclusion. */
+  function renderSettledRow(item) {
+    const card = el('article', 'card settled');
+    card.dataset.itemId = item.id;
+    const conclusion = P.conclusionOf(item);
+    const head = el('div', 'card-head');
+    head.appendChild(el('span', 'kind', TEXT.kinds[item.kind] || item.kind));
+    if (item.workspaceTitle !== '') {
+      head.appendChild(el('span', '', truncate(item.workspaceTitle, 24)));
+    }
+    head.appendChild(el('span', 'spacer'));
+    head.appendChild(el('span', '', relativeTime(epochSeconds(item.resolvedAt !== '' ? item.resolvedAt : item.createdAt))));
+    if (item.surfaceId !== '') {
+      const open = el('button', 'link', TEXT.openTerminal);
+      open.type = 'button';
+      open.dataset.act = 'open';
+      head.appendChild(open);
+    }
+    card.appendChild(head);
+    let title = item.title;
+    if (item.kind === P.FEED_KIND.QUESTION) {
+      title = item.questions.length > 0 && item.questions[0].header !== '' ? item.questions[0].header : item.questionPrompt;
+    } else if (item.kind === P.FEED_KIND.EXIT_PLAN) {
+      title = item.planSummary;
+    } else if (item.toolName !== '') {
+      title = item.toolName;
+    }
+    if (title !== '') {
+      card.appendChild(el('div', 'card-title settled-title', truncate(title, 160)));
+    }
+    const line = el('div', 'conclusion');
+    line.appendChild(el('span', 'mark', conclusion === 'expired' ? '⌛' : (conclusion === 'denied' ? '✕' : '✓')));
+    line.appendChild(el('span', '', TEXT.conclusions[conclusion] || TEXT.conclusions.approved));
+    if (item.decisionFeedback !== '') {
+      // A plan sent back says why, as the Mac's card shows the reason.
+      line.appendChild(el('span', 'feedback', truncate(item.decisionFeedback, 120)));
+    }
+    card.appendChild(line);
+    return card;
   }
 
   function modeButton(label, mode, danger) {
@@ -1767,14 +1924,38 @@
     }
   }
 
+  /**
+   * A reply went through: the row leaves the pending list at once, and in
+   * the timeline it reads as settled with what was sent — the Mac's own view
+   * of it arrives with the next timeline refresh. A settled row stands in
+   * place with its conclusion, as on the official app, rather than vanishing.
+   */
+  function settleFeedItem(item, kind, mode, feedback, selections) {
+    const settled = Object.assign({}, item, {
+      status: 'resolved',
+      resolvedAt: new Date().toISOString(),
+      decisionKind: kind,
+      decisionMode: mode,
+      decisionFeedback: feedback,
+      decisionSelections: selections
+    });
+    state.timeline = state.timeline.map((t) => (t.id === item.id ? settled : t));
+    dropFeedItem(item.id);
+    timelinePoller.kick();
+  }
+
   /** mode: a permission mode (once/always/all/bypass/deny) or a plan mode for exitPlan. */
-  async function reply(item, mode) {
-    // No feedback field yet; an empty string is not sent either, since a non-nil
-    // feedback becomes a "block" decision on the Mac (cmux v0.65.2.2).
+  async function reply(item, mode, feedback) {
+    // An empty feedback is not sent, since a non-nil feedback becomes a "block"
+    // decision on the Mac (cmux v0.65.2.2).
     const params = { request_id: item.requestId, mode: mode };
-    const res = await conn.request(item.kind === P.FEED_KIND.EXIT_PLAN ? 'feed.exit_plan.reply' : 'feed.permission.reply', params);
+    if (feedback) {
+      params.feedback = feedback;
+    }
+    const isPlan = item.kind === P.FEED_KIND.EXIT_PLAN;
+    const res = await conn.request(isPlan ? 'feed.exit_plan.reply' : 'feed.permission.reply', params);
     if (res.ok) {
-      dropFeedItem(item.id);
+      settleFeedItem(item, isPlan ? 'exit_plan' : 'permission', mode, feedback || '', []);
     } else {
       toast(P.describeError(res));
     }
@@ -1791,7 +1972,7 @@
       selections: selections
     });
     if (res.ok) {
-      dropFeedItem(item.id);
+      settleFeedItem(item, 'question', '', '', selections);
     } else {
       toast(P.describeError(res));
     }
@@ -1806,7 +1987,7 @@
     if (card === null) {
       return;
     }
-    const item = state.feed.find((it) => it.id === card.dataset.itemId);
+    const item = feedItemById(card.dataset.itemId);
     if (item === undefined) {
       return;
     }
@@ -1883,7 +2064,7 @@
       return;
     }
     const card = target.closest('.card');
-    const item = state.feed.find((it) => it.id === (card !== null ? card.dataset.itemId : ''));
+    const item = feedItemById(card !== null ? card.dataset.itemId : '');
     if (item === undefined) {
       return;
     }
@@ -1996,6 +2177,9 @@
     state.collapsed = new Map();
     lsSet(LS.collapsed, '');
     state.feed = [];
+    state.timeline = [];
+    state.timelineLoaded = false;
+    state.feedUnavailable = false;
     state.host = null;
     setReadOnly(false, true);
     $('pair-readonly').checked = false;
@@ -2015,6 +2199,9 @@
     if (st === 'connected') {
       workspacePoller.start(WS_IDLE_MS);
       feedPoller.start(FEED_POLL_MS);
+      if (state.screen === 'feed') {
+        timelinePoller.start(TIMELINE_POLL_MS);
+      }
       refreshAll();
       if (state.screen === 'terminal') {
         term.poller.kick();
@@ -2022,11 +2209,16 @@
     } else if (st === 'disconnected') {
       workspacePoller.stop();
       feedPoller.stop();
+      timelinePoller.stop();
     }
     render();
   };
 
   conn.onUpstream = (up) => {
+    // The first hello makes the connection ready: the refresh the socket
+    // opening started bailed out (nothing is sent before the Mac's state is
+    // known), so this is the moment to fetch — not a duplicate of that one.
+    const becameReady = up.rpcConnected && !state.upstream.rpcConnected;
     state.upstream = up;
     if (up.hostStatus !== null) {
       const host = P.decodeHostStatus(up.hostStatus);
@@ -2034,9 +2226,10 @@
         state.host = host;
       }
     }
-    // The hello frame follows the socket opening by a few milliseconds; the
-    // refresh that connection already started must not be sent twice.
-    if (up.rpcConnected && Date.now() - state.refreshedAt > 1000) {
+    // Otherwise the hello frame follows the socket opening by a few
+    // milliseconds; the refresh that connection already started must not be
+    // sent twice.
+    if (up.rpcConnected && (becameReady || Date.now() - state.refreshedAt > 1000)) {
       workspacePoller.kick();
       feedPoller.kick();
       if (state.screen === 'terminal') {
@@ -2053,6 +2246,7 @@
     }
     if (ev.category === 'feed' || ev.category === 'agent' || ev.category === 'notification') {
       feedPoller.kick();
+      timelinePoller.kick();
     }
     if (ev.category === 'workspace' || ev.category === 'surface' || ev.name === 'surface.input_sent') {
       if (state.screen === 'terminal') {
@@ -2228,6 +2422,22 @@
       }
     });
     $('ws-new').addEventListener('click', () => openDialog('create', ''));
+    // Search and filter: the query narrows as it is typed; "unread" toggles.
+    $('ws-query').addEventListener('input', (ev) => {
+      state.query = ev.target.value;
+      rebuildSections();
+      renderWorkspaces();
+    });
+    $('ws-unread').addEventListener('click', () => {
+      state.unreadOnly = !state.unreadOnly;
+      rebuildSections();
+      renderWorkspaces();
+    });
+    $('ws-show-all').addEventListener('click', () => {
+      state.unreadOnly = false;
+      rebuildSections();
+      renderWorkspaces();
+    });
     $('ws-sheet-cancel').addEventListener('click', closeSheet);
     $('ws-sheet').addEventListener('click', (ev) => {
       if (ev.target === $('ws-sheet')) {
@@ -2269,6 +2479,11 @@
         confirmDialog();
       }
     });
+    $('feed-pending').addEventListener('click', () => {
+      state.pendingOnly = !state.pendingOnly;
+      renderFeed();
+    });
+    $('feed-retry').addEventListener('click', () => showTimeline(true));
     $('feed-list').addEventListener('click', onFeedClick);
     // Typing in a custom-answer field is an input event, not a click.
     $('feed-list').addEventListener('input', onFeedInput);

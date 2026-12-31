@@ -2,6 +2,16 @@ import { describe, expect, it } from '@ohos/hypium';
 import {
   allowsReadOnly,
   composeQuestionSelections,
+  CONCLUSION_ALL,
+  CONCLUSION_ALWAYS,
+  CONCLUSION_ANSWERED,
+  CONCLUSION_APPROVED,
+  CONCLUSION_BYPASS,
+  CONCLUSION_DENIED,
+  CONCLUSION_EXPIRED,
+  CONCLUSION_ONCE,
+  CONCLUSION_REVISED,
+  conclusionOf,
   CUSTOM_ANSWER_ID,
   CmuxEvent,
   decodeEvent,
@@ -12,6 +22,7 @@ import {
   decodeWorkspaceList,
   FEED_KIND_PERMISSION,
   FEED_KIND_QUESTION,
+  FeedItem,
   primaryTerminal,
   QuestionDraft
 } from '../main/ets/model/CmuxProtocol';
@@ -274,6 +285,45 @@ export default function protocolTest() {
       expect(items[1].questions[0].multiSelect).assertTrue();
       expect(items[1].questions[0].options.length).assertEqual(2);
       expect(items[1].questions[0].options[1].description).assertEqual('second');
+    });
+
+    it('keepsWhatASettledFeedRowWasDecidedAndReadsItsConclusion', 0, () => {
+      const items = decodeFeedList(parse(`{ "revision": 7, "items": [
+        { "id": "s1", "kind": "permissionRequest", "status": "resolved", "request_id": "r1", "tool_name": "Bash",
+          "decision": { "kind": "permission", "mode": "always" }, "resolved_at": "2026-12-30T10:00:00.000Z" },
+        { "id": "s2", "kind": "exitPlan", "status": "resolved", "request_id": "r2",
+          "decision": { "kind": "exit_plan", "mode": "manual", "feedback": "add a rollback step" } },
+        { "id": "s3", "kind": "exitPlan", "status": "resolved", "request_id": "r3", "decision": { "kind": "exit_plan", "mode": "autoAccept" } },
+        { "id": "s4", "kind": "question", "status": "resolved", "request_id": "r4",
+          "decision": { "kind": "question", "selections": ["ESLint", "Merge"] } },
+        { "id": "s5", "kind": "permissionRequest", "status": "expired", "request_id": "r5", "resolved_at": "2026-12-30T10:03:00.000Z" },
+        { "id": "s6", "kind": "permissionRequest", "status": "pending", "request_id": "r6" },
+        { "id": "s7", "kind": "permissionRequest", "status": "resolved", "request_id": "r7", "decision": { "kind": "permission", "mode": "deny" } }
+      ] }`));
+      expect(items.length).assertEqual(7);
+      expect(items[0].decisionKind).assertEqual('permission');
+      expect(items[0].decisionMode).assertEqual('always');
+      expect(items[0].resolvedAt).assertEqual('2026-12-30T10:00:00.000Z');
+      expect(items[1].decisionFeedback).assertEqual('add a rollback step');
+      expect(items[3].decisionSelections.length).assertEqual(2);
+      expect(items[3].decisionSelections[1]).assertEqual('Merge');
+      expect(items[4].decisionKind).assertEqual('');
+      expect(items[4].decisionSelections.length).assertEqual(0);
+      // The conclusion line of each, as the official app's inline one.
+      expect(conclusionOf(items[0])).assertEqual(CONCLUSION_ALWAYS);
+      expect(conclusionOf(items[1])).assertEqual(CONCLUSION_REVISED);
+      expect(conclusionOf(items[2])).assertEqual(CONCLUSION_APPROVED);
+      expect(conclusionOf(items[3])).assertEqual(CONCLUSION_ANSWERED);
+      expect(conclusionOf(items[4])).assertEqual(CONCLUSION_EXPIRED);
+      expect(conclusionOf(items[5])).assertEqual('');
+      expect(conclusionOf(items[6])).assertEqual(CONCLUSION_DENIED);
+      const once: FeedItem = items[0];
+      once.decisionMode = 'once';
+      expect(conclusionOf(once)).assertEqual(CONCLUSION_ONCE);
+      once.decisionMode = 'all';
+      expect(conclusionOf(once)).assertEqual(CONCLUSION_ALL);
+      once.decisionMode = 'bypass';
+      expect(conclusionOf(once)).assertEqual(CONCLUSION_BYPASS);
     });
 
     it('decodeEventIgnoresNonEvents', 0, () => {

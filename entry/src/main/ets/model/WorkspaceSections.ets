@@ -46,6 +46,146 @@ function displayName(ws: Workspace): string {
   return ws.title !== '' ? ws.title : ws.currentDirectory;
 }
 
+/**
+ * How the list is narrowed, as the official app's search and filter narrow
+ * it: a query, and/or only the rows with unread activity.
+ */
+export interface WorkspaceFilter {
+  query: string;
+  unreadOnly: boolean;
+}
+
+/** Whether the filter narrows anything: then the list goes flat instead of grouped. */
+export function filterIsActive(filter: WorkspaceFilter): boolean {
+  return filter.query.trim() !== '' || filter.unreadOnly;
+}
+
+/** Groups that take part: those with members (an empty group's anchor id is a placeholder). */
+function liveGroups(groups: WorkspaceGroup[]): WorkspaceGroup[] {
+  const live: WorkspaceGroup[] = [];
+  for (const g of groups) {
+    if (g.id !== '' && !g.isEmpty) {
+      live.push(g);
+    }
+  }
+  return live;
+}
+
+/**
+ * The group a workspace belongs to: the group its group_id names, failing
+ * that, a group that lists it as a member or as its anchor — the same fact,
+ * spelled twice.
+ */
+function resolveGroup(ws: Workspace, live: WorkspaceGroup[], listed: Map<string, WorkspaceGroup>): WorkspaceGroup | null {
+  for (const g of live) {
+    if (g.id === ws.groupId) {
+      return g;
+    }
+  }
+  return listed.get(ws.id) ?? null;
+}
+
+/** The group a workspace belongs to, by the rule the projection uses. */
+export function groupOfWorkspace(ws: Workspace, groups: WorkspaceGroup[]): WorkspaceGroup | null {
+  const live = liveGroups(groups);
+  const listed = new Map<string, WorkspaceGroup>();
+  for (const g of live) {
+    for (const id of [g.anchorWorkspaceId].concat(g.memberWorkspaceIds)) {
+      if (id !== '' && !listed.has(id)) {
+        listed.set(id, g);
+      }
+    }
+  }
+  return resolveGroup(ws, live, listed);
+}
+
+function contains(text: string, query: string): boolean {
+  return text.toLowerCase().indexOf(query) >= 0;
+}
+
+/**
+ * Whether a row passes the filter, as the official app's matchesQuery: only
+ * rows with unread activity when asked, and the query (case-insensitive) in
+ * the row's name, preview, directory, one of its terminals' titles or its
+ * group's name.
+ */
+export function matchesWorkspaceFilter(ws: Workspace, group: WorkspaceGroup | null, filter: WorkspaceFilter): boolean {
+  if (filter.unreadOnly && !ws.hasUnread) {
+    return false;
+  }
+  const query = filter.query.trim().toLowerCase();
+  if (query === '') {
+    return true;
+  }
+  if (contains(displayName(ws), query) || contains(ws.preview, query) || contains(ws.currentDirectory, query)) {
+    return true;
+  }
+  for (const t of ws.terminals) {
+    if (contains(t.title, query)) {
+      return true;
+    }
+  }
+  return group !== null && contains(group.name, query);
+}
+
+/**
+ * The list while a filter is active: a flat run of the matching workspaces,
+ * pinned first and otherwise in the Mac's order (the official app's
+ * filteredWorkspaces), without group headers.
+ */
+export function filterWorkspaceSections(workspaces: Workspace[], groups: WorkspaceGroup[],
+  filter: WorkspaceFilter): WorkspaceSection[] {
+  const live = liveGroups(groups);
+  const listed = new Map<string, WorkspaceGroup>();
+  for (const g of live) {
+    for (const id of [g.anchorWorkspaceId].concat(g.memberWorkspaceIds)) {
+      if (id !== '' && !listed.has(id)) {
+        listed.set(id, g);
+      }
+    }
+  }
+  const pinned: Workspace[] = [];
+  const rest: Workspace[] = [];
+  for (const ws of workspaces) {
+    if (matchesWorkspaceFilter(ws, resolveGroup(ws, live, listed), filter)) {
+      (ws.isPinned ? pinned : rest).push(ws);
+    }
+  }
+  const out: WorkspaceSection[] = [];
+  const counts = new Map<string, number>();
+  for (const ws of pinned.concat(rest)) {
+    out.push(row(ws, null));
+    const name = displayName(ws);
+    if (name !== '') {
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+  }
+  // Same names show their directory here too, so the rows can be told apart.
+  for (const s of out) {
+    s.showDirectory = (counts.get(displayName(s.ws)) ?? 0) > 1;
+  }
+  return out;
+}
+
+/**
+ * How many workspaces other than `excludingId` have unread activity: the
+ * count the official app folds into the terminal page's back button ("‹ 3").
+ */
+export function unreadWorkspaceCount(workspaces: Workspace[], excludingId: string): number {
+  let n = 0;
+  for (const ws of workspaces) {
+    if (ws.hasUnread && ws.id !== excludingId) {
+      n++;
+    }
+  }
+  return n;
+}
+
+/** "99+" once a count reaches three digits, like the unread badges. */
+export function badgeCount(n: number): string {
+  return n > 99 ? '99+' : n.toString();
+}
+
 /** The last segment of a path: "~/work/api-server" is "api-server". */
 export function lastPathSegment(path: string): string {
   let p = path;
@@ -94,36 +234,21 @@ function header(group: WorkspaceGroup, anchor: Workspace, collapsed: boolean, un
 export function projectWorkspaceSections(workspaces: Workspace[], groups: WorkspaceGroup[],
   collapsed: Map<string, boolean>): WorkspaceSection[] {
   // Only groups with members take part: an empty group's anchor id is a placeholder.
-  const live = new Map<string, WorkspaceGroup>();
-  for (const g of groups) {
-    if (g.id !== '' && !g.isEmpty) {
-      live.set(g.id, g);
-    }
-  }
-  // A workspace belongs to the group its group_id names; failing that, to a group
-  // that lists it as a member or as its anchor — the same fact, spelled twice.
+  const live = liveGroups(groups);
   const listed = new Map<string, WorkspaceGroup>();
-  for (const g of live.values()) {
+  for (const g of live) {
     for (const id of [g.anchorWorkspaceId].concat(g.memberWorkspaceIds)) {
       if (id !== '' && !listed.has(id)) {
         listed.set(id, g);
       }
     }
   }
-  const groupOf = (ws: Workspace): WorkspaceGroup | null => {
-    const own = live.get(ws.groupId);
-    if (own !== undefined) {
-      return own;
-    }
-    const other = listed.get(ws.id);
-    return other !== undefined ? other : null;
-  };
 
   const groupByRow: Array<WorkspaceGroup | null> = [];
   // Where each group starts: its first member in the Mac's order.
   const firstAt = new Map<string, number>();
   for (let i = 0; i < workspaces.length; i++) {
-    const g = groupOf(workspaces[i]);
+    const g = resolveGroup(workspaces[i], live, listed);
     groupByRow.push(g);
     if (g !== null && !firstAt.has(g.id)) {
       firstAt.set(g.id, i);

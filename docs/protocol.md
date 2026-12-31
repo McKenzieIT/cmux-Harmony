@@ -135,7 +135,7 @@
 来源：cmux v0.65.2.2 的 `Sources/TerminalController+WorkspaceCreate.swift`、`ControlCommandCoordinator+Workspace*.swift`、`TerminalController.swift` 的 v2 feed/input 处理函数，以及 `scripts/stress-cli-socket-api.py`（2026-12-29 第二次逐项核对，结果在仓库的 `research/write-method-shapes` 分支）。
 
 ### `feed.list`
-`{"pending_only":true}` → `{"revision":Int,"items":[…]}`（新→旧，最多 200 条，再按帧字节预算截断）。`kind` 只有三种需要处理（驼峰拼写；2026-12-29 已对照 `TerminalController+MobileFeed.swift` 与 `FeedCoordinator.swift` 逐字段核对）：
+`{"pending_only":true}` → `{"revision":Int,"items":[…]}`（新→旧，最多 200 条，再按帧字节预算截断）。`pending_only` 省略或为 `false` 时回**整条时间线**：已解决与过期的行也在，各带它被决定的内容（见下）。客户端两种都用：待办列表（角标、审批页的待办）带 `true`，完整时间线只在审批页打开时不带它拉（v0.65.2.2 `TerminalController+MobileFeed.swift` 的 `v2MobileFeedList`：`FeedCoordinator.snapshot(pendingOnly:)` 取 `store.pending` 或 `store.items`；遥测类条目——`sessionStart`、`toolUse`、成功的 `toolResult`、`userPrompt`——已在这一层滤掉，手机永远收不到）。`kind` 只有三种需要处理（驼峰拼写；2026-12-29 已对照 `TerminalController+MobileFeed.swift` 与 `FeedCoordinator.swift` 逐字段核对）：
 
 | kind | 字段 | 回复方法 |
 | --- | --- | --- |
@@ -143,7 +143,7 @@
 | `question` | `request_id`、`questions:[{id, multi_select, header, prompt, options:[{id,label,description}]}]`（另有拍平的 `question_prompt`、`question_multi_select`、`question_options`，只是第一题的副本） | `feed.question.reply {"request_id","selections":[string]}`——**每题一个字符串，按题目顺序**：选了"自己填写"就是去首尾空白的自由文本，否则是所选选项的**标签**（不是 id）按选项自身顺序用 `", "` 拼接（cmux 自己的卡片 `FeedPanelView.composedAnswers` 与 iOS 的 `AgentFeedQuestionAnswerBuilder` 都这样组）。见下文 |
 | `exitPlan` | `request_id`、`plan`（完整计划正文，≤8000 字节）、`plan_summary`（计划第一个非空行）、`default_mode`（五个值都合法，不要假设只有 `manual`） | `feed.exit_plan.reply {"request_id","mode","feedback"?}`，`mode` ∈ `ultraplan` / `bypassPermissions` / `autoAccept` / `manual` / `deny`；**`feedback` 只在有文字时带**——非 nil 的反馈在 Mac 上会变成"阻止并说明原因"的决策 |
 
-每条恒有 `id`（UUID，`event_id` 是同值别名）、`workstream_id`、`source`（`claude` / `codex` / …）、`created_at` / `updated_at`（ISO 8601，UTC）、`status`（`pending` / `resolved` / `expired` / `telemetry`）；`workspace_id` 与 `surface_id` 成对出现（能定位到终端时才有）。解码器暂未读取的字段：`plan`、`revision`、`context{last_user_message, assistant_preamble, plan_summary, tool_summary, permission_mode}`、`full_text_preview`、`tool_input_capabilities`、`pattern`。
+每条恒有 `id`（UUID，`event_id` 是同值别名）、`workstream_id`、`source`（`claude` / `codex` / …）、`created_at` / `updated_at`（ISO 8601，UTC）、`status`（`pending` / `resolved` / `expired` / `telemetry`）；`workspace_id` 与 `surface_id` 成对出现（能定位到终端时才有）。**已解决的行**（`status: "resolved"`）另带 `resolved_at` 和 `decision`（`FeedCoordinator.swift` 的 `decisionDict`）：权限是 `{kind:"permission", mode}`，计划是 `{kind:"exit_plan", mode, feedback?}`（只有退回修改的文字非空时才有 `feedback`），提问是 `{kind:"question", selections:[string]}`；**过期的行**（`status: "expired"`）只有 `resolved_at`，没有 `decision`。解码器暂未读取的字段：`plan`、`revision`、`context{last_user_message, assistant_preamble, plan_summary, tool_summary, permission_mode}`、`full_text_preview`、`tool_input_capabilities`、`pattern`。
 
 其它 `kind`（`toolUse`、`toolResult`、`userPrompt`、`assistantMessage`、`sessionStart`、`sessionEnd`、`stop`、`todos`）是遥测。**回复成功本地接口返回 `{"delivered":true}`**（`{"status":…, "item_id", "decision"}` 是手机数据面的形状）；参数缺失或非法 → `invalid_params`；**不查注册表**，过期或未知的 `request_id` 也返回 ok。**新的待处理项不会通过事件流通知**（`feed.changed` 只在官方通道），所以 App 轮询 `feed.list`。
 

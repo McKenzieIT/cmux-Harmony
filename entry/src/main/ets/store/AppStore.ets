@@ -21,10 +21,18 @@ import {
   Workspace,
   WorkspaceGroup
 } from '../model/CmuxProtocol';
-import { projectWorkspaceSections, WorkspaceSection } from '../model/WorkspaceSections';
+import {
+  filterIsActive,
+  filterWorkspaceSections,
+  projectWorkspaceSections,
+  WorkspaceFilter,
+  WorkspaceSection
+} from '../model/WorkspaceSections';
 
 const WORKSPACE_IDLE_MS: number = 10000;
 const FEED_POLL_MS: number = 1500;
+/** The whole feed timeline is bigger than the pending list, so it is refetched less often, and only while shown. */
+const TIMELINE_POLL_MS: number = 5000;
 const TOAST_MS: number = 2500;
 
 /** Capabilities that change how the app talks to cmux. */
@@ -68,9 +76,25 @@ export class AppStore {
   @Trace workspaces: Workspace[] = [];
   /** The list as it is shown: group headers and rows, projected from workspaces and groups. */
   @Trace sections: WorkspaceSection[] = [];
+  /**
+   * The search query and the unread-only filter over the list, as the
+   * official app has them. While either narrows the list, sections is a flat
+   * run of matching rows (pinned first) instead of the grouped projection.
+   */
+  @Trace query: string = '';
+  @Trace unreadOnly: boolean = false;
   /** False until the first workspace list answer arrived, so loading and empty look different. */
   @Trace workspacesLoaded: boolean = false;
   @Trace feed: FeedItem[] = [];
+  /**
+   * The approvals page as a timeline (like the official app's feed): every
+   * actionable row, settled ones included with what they were decided. Only
+   * fetched while the page shows it; `feed` stays the pending rows for the badge.
+   */
+  @Trace timeline: FeedItem[] = [];
+  @Trace timelineLoaded: boolean = false;
+  /** cmux predates the feed (feed.list is method_not_found): the page says so instead of "nothing pending". */
+  @Trace feedUnavailable: boolean = false;
   @Trace lastError: string = '';
   @Trace toast: string = '';
   @Trace inForeground: boolean = true;
@@ -104,6 +128,9 @@ export class AppStore {
   private api: CmuxApi = new CmuxApi(this.conn);
   private workspacePoller: PeriodicPoller;
   private feedPoller: PeriodicPoller;
+  private timelinePoller: PeriodicPoller;
+  /** Whether the approvals page is on screen and wants the timeline kept fresh. */
+  private timelineWanted: boolean = false;
   private toastTimer: number = -1;
   private context: common.Context | null = null;
   /** Shown once per session: a terminal too wide to fit starts at a fixed size. */
@@ -133,6 +160,7 @@ export class AppStore {
     };
     this.workspacePoller = new PeriodicPoller((): Promise<number> => this.pollWorkspaces());
     this.feedPoller = new PeriodicPoller((): Promise<number> => this.pollFeed());
+    this.timelinePoller = new PeriodicPoller((): Promise<number> => this.refreshTimeline().then((): number => TIMELINE_POLL_MS));
   }
 
   get connection(): CmuxConnection {
@@ -315,6 +343,9 @@ export class AppStore {
     await GroupCollapseStore.clear(context);
     this.workspacesLoaded = false;
     this.feed = [];
+    this.timeline = [];
+    this.timelineLoaded = false;
+    this.feedUnavailable = false;
     this.host = null;
     this.openedWorkspaceId = '';
     this.openedSurfaceId = '';
@@ -345,6 +376,9 @@ export class AppStore {
     this.refreshedAt = Date.now();
     await this.refreshWorkspaces();
     await this.refreshFeed();
+    if (this.timelineWanted) {
+      await this.refreshTimeline();
+    }
   }
 
   async refreshWorkspaces(): Promise<void> {
@@ -357,7 +391,7 @@ export class AppStore {
       this.workspaces = list.workspaces;
       this.groups = list.groups;
       this.seedCollapsed(list.groups);
-      this.sections = projectWorkspaceSections(list.workspaces, list.groups, this.collapsed);
+      this.rebuildSections();
       if (list.hostStatus !== null) {
         this.host = list.hostStatus;
       }
@@ -366,6 +400,34 @@ export class AppStore {
     } else if (!res.ok && res.error !== null) {
       // e.g. method_not_found on a cmux that predates the mobile verbs
       this.lastError = describeError(res);
+    }
+  }
+
+  /** The list as it is shown: grouped, or flat while a search or filter narrows it. */
+  private rebuildSections(): void {
+    const filter: WorkspaceFilter = { query: this.query, unreadOnly: this.unreadOnly };
+    this.sections = filterIsActive(filter)
+      ? filterWorkspaceSections(this.workspaces, this.groups, filter)
+      : projectWorkspaceSections(this.workspaces, this.groups, this.collapsed);
+  }
+
+  /** Whether a search or the unread filter narrows the list. */
+  get filterActive(): boolean {
+    return filterIsActive({ query: this.query, unreadOnly: this.unreadOnly });
+  }
+
+  /** The search query over the list (trimmed by the filter, so spaces alone do not narrow). */
+  setQuery(query: string): void {
+    if (query !== this.query) {
+      this.query = query;
+      this.rebuildSections();
+    }
+  }
+
+  setUnreadOnly(unreadOnly: boolean): void {
+    if (unreadOnly !== this.unreadOnly) {
+      this.unreadOnly = unreadOnly;
+      this.rebuildSections();
     }
   }
 
@@ -399,7 +461,7 @@ export class AppStore {
     }
     this.collapsed.set(groupId, !(this.collapsed.get(groupId) === true));
     this.persistCollapsed();
-    this.sections = projectWorkspaceSections(this.workspaces, this.groups, this.collapsed);
+    this.rebuildSections();
   }
 
   async refreshFeed(): Promise<void> {
@@ -409,9 +471,43 @@ export class AppStore {
     const res = await this.api.feedList();
     if (res.ok && res.result !== null) {
       this.feed = decodeFeedList(res.result);
+      this.feedUnavailable = false;
     } else if (!res.ok && res.error !== null && res.error.code !== 'method_not_found') {
       this.lastError = describeError(res);
     }
+  }
+
+  /** The whole timeline; only while the approvals page shows it (see showTimeline). */
+  async refreshTimeline(): Promise<void> {
+    if (!this.conn.isConnected) {
+      return;
+    }
+    const res = await this.api.feedList(false);
+    if (res.ok && res.result !== null) {
+      this.timeline = decodeFeedList(res.result);
+      this.timelineLoaded = true;
+      this.feedUnavailable = false;
+    } else if (!res.ok && res.error !== null) {
+      if (res.error.code === 'method_not_found') {
+        // A cmux that predates the feed: the page says so instead of showing an empty timeline.
+        this.feedUnavailable = true;
+        this.timelineLoaded = true;
+      } else {
+        this.lastError = describeError(res);
+      }
+    }
+  }
+
+  /** The approvals page came on screen: keep the timeline fresh from now on. */
+  showTimeline(): void {
+    this.timelineWanted = true;
+    this.timelinePoller.start(TIMELINE_POLL_MS);
+    this.timelinePoller.kick();
+  }
+
+  hideTimeline(): void {
+    this.timelineWanted = false;
+    this.timelinePoller.stop();
   }
 
   private async pollWorkspaces(): Promise<number> {
@@ -584,7 +680,7 @@ export class AppStore {
   async replyPermission(item: FeedItem, mode: string): Promise<boolean> {
     const res = await this.api.permissionReply(item.requestId, mode);
     if (res.ok) {
-      this.dropFeedItem(item.id);
+      this.settleFeedItem(item, 'permission', mode, '', []);
     } else {
       this.showToast(describeError(res));
     }
@@ -594,7 +690,7 @@ export class AppStore {
   async replyQuestion(item: FeedItem, selections: string[]): Promise<boolean> {
     const res = await this.api.questionReply(item.requestId, selections);
     if (res.ok) {
-      this.dropFeedItem(item.id);
+      this.settleFeedItem(item, 'question', '', '', selections);
     } else {
       this.showToast(describeError(res));
     }
@@ -604,7 +700,7 @@ export class AppStore {
   async replyExitPlan(item: FeedItem, mode: string, feedback: string = ''): Promise<boolean> {
     const res = await this.api.exitPlanReply(item.requestId, mode, feedback);
     if (res.ok) {
-      this.dropFeedItem(item.id);
+      this.settleFeedItem(item, 'exit_plan', mode, feedback, []);
     } else {
       this.showToast(describeError(res));
     }
@@ -652,10 +748,14 @@ export class AppStore {
     if (state === ConnState.Connected) {
       this.workspacePoller.start(WORKSPACE_IDLE_MS);
       this.feedPoller.start(FEED_POLL_MS);
+      if (this.timelineWanted) {
+        this.timelinePoller.start(TIMELINE_POLL_MS);
+      }
       this.refreshAll();
     } else if (state === ConnState.Disconnected) {
       this.workspacePoller.stop();
       this.feedPoller.stop();
+      this.timelinePoller.stop();
     }
   }
 
@@ -680,6 +780,7 @@ export class AppStore {
     }
     if (ev.category === 'feed' || ev.category === 'agent' || ev.category === 'notification') {
       this.feedPoller.kick();
+      this.timelinePoller.kick();
     }
     if (ev.category === 'workspace' || ev.category === 'surface' || ev.name === 'surface.input_sent') {
       for (const kick of this.terminalKickers) {
@@ -688,15 +789,34 @@ export class AppStore {
     }
   }
 
-  private dropFeedItem(id: string): void {
+  /**
+   * A reply went through: the row leaves the pending list at once, and in
+   * the timeline it reads as settled with what was sent — the Mac's own view
+   * of it arrives with the next timeline refresh. A settled row stands in
+   * place with its conclusion, as on the official app, rather than vanishing.
+   */
+  private settleFeedItem(item: FeedItem, kind: string, mode: string, feedback: string, selections: string[]): void {
     const next: FeedItem[] = [];
-    for (const item of this.feed) {
-      if (item.id !== id) {
-        next.push(item);
+    for (const f of this.feed) {
+      if (f.id !== item.id) {
+        next.push(f);
       }
     }
     this.feed = next;
+    const settled: FeedItem = item;
+    settled.status = 'resolved';
+    settled.resolvedAt = new Date().toISOString();
+    settled.decisionKind = kind;
+    settled.decisionMode = mode;
+    settled.decisionFeedback = feedback;
+    settled.decisionSelections = selections;
+    const timeline: FeedItem[] = [];
+    for (const t of this.timeline) {
+      timeline.push(t.id === item.id ? settled : t);
+    }
+    this.timeline = timeline;
     this.feedPoller.kick();
+    this.timelinePoller.kick();
   }
 }
 

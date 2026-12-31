@@ -407,6 +407,66 @@ test('lastPathSegment names the directory a row shows', () => {
   assert.equal(P.lastPathSegment(''), '');
 });
 
+// ---------------------------------------------------------------- search and filter
+
+const term = (title) => ({ surfaceId: 't-' + title, title: title, isFocused: false });
+
+test('a query narrows the list flat, pinned first, matching name, preview, directory, terminal and group', () => {
+  const groups = [grp('g1', '工作', 'a1', ['a1', 'm1'])];
+  const list = [
+    ws('a1', 'api-server', { groupId: 'g1', isPinned: false, preview: 'Tests passed' }),
+    ws('m1', 'm1', { groupId: 'g1', currentDirectory: '~/work/m1', terminals: [term('zsh'), term('Postgres')] }),
+    ws('u1', 'api-client', { isPinned: true }),
+    ws('u2', 'API docs', { hasUnread: true })
+  ];
+  // Grouped while nothing narrows the list; flat as soon as something does.
+  assert.equal(P.filterIsActive({ query: '', unreadOnly: false }), false);
+  assert.equal(P.filterIsActive({ query: '   ', unreadOnly: false }), false);
+  assert.equal(P.filterIsActive({ query: '', unreadOnly: true }), true);
+  assert.deepEqual(outline(P.projectWorkspaceSections(list, groups, NONE)), ['[工作+]', 'm1', 'u1', 'u2']);
+  const filter = (query, unreadOnly) => P.filterWorkspaceSections(list, groups, { query: query, unreadOnly: !!unreadOnly });
+  // Case-insensitive on the title; the pinned match comes first even though the Mac lists it last.
+  assert.deepEqual(outline(filter('api', false)), ['u1', 'a1', 'u2']);
+  // Preview, terminal title and directory (the last two case-insensitively too).
+  assert.deepEqual(outline(filter('tests', false)), ['a1']);
+  assert.deepEqual(outline(filter('postgres', false)), ['m1']);
+  assert.deepEqual(outline(filter('work/m1', false)), ['m1']);
+  // The group's name finds every member, with no header in a flat list.
+  assert.deepEqual(outline(filter('工作', false)), ['a1', 'm1']);
+  // A query is trimmed; spaces alone do not narrow (the list stays grouped, see filterIsActive).
+  assert.deepEqual(outline(filter('  api  ', false)), ['u1', 'a1', 'u2']);
+  assert.deepEqual(outline(filter('   ', false)), ['u1', 'a1', 'm1', 'u2']);
+  assert.deepEqual(outline(P.projectWorkspaceSections(list, groups, NONE)).length, 4);
+  // Unread only: matching rows in the Mac's order, no reordering.
+  assert.deepEqual(outline(filter('', true)), ['u2']);
+  assert.deepEqual(outline(filter('api', true)), ['u2']);
+  // Nothing matches: an empty list, not the unfiltered one.
+  assert.deepEqual(filter('nope', false), []);
+  // A row with no title is named by its directory, as the row shows it.
+  assert.deepEqual(outline(P.filterWorkspaceSections([ws('p', '', { currentDirectory: '~/proj/x' })], [], { query: 'proj', unreadOnly: false })), ['p']);
+  // Same names among the matches show their directory.
+  const twins = [ws('h1', 'cmux', { currentDirectory: '~/a/cmux' }), ws('h2', 'cmux', { currentDirectory: '~/b/cmux' })];
+  assert.deepEqual(outline(P.filterWorkspaceSections(twins, [], { query: 'cmux', unreadOnly: false })), ['h1*', 'h2*']);
+});
+
+test('the group of a workspace follows the projection\'s rule', () => {
+  const groups = [grp('g1', '工作', 'a1', ['a1', 'm9']), grp('g-empty', '归档', 'g-empty', [], { isEmpty: true })];
+  assert.equal(P.groupOfWorkspace(ws('a1', 'a1', { groupId: 'g1' }), groups).name, '工作');
+  // Listed as a member though its group_id does not say so.
+  assert.equal(P.groupOfWorkspace(ws('m9', 'm9'), groups).name, '工作');
+  assert.equal(P.groupOfWorkspace(ws('u', 'u'), groups), null);
+  assert.equal(P.groupOfWorkspace(ws('x', 'x', { groupId: 'g-empty' }), groups), null);
+});
+
+test('the back button counts the other unread workspaces and caps at 99+', () => {
+  const list = [ws('a', 'a', { hasUnread: true }), ws('b', 'b'), ws('c', 'c', { hasUnread: true }), ws('d', 'd', { hasUnread: true })];
+  assert.equal(P.unreadWorkspaceCount(list, 'a'), 2);
+  assert.equal(P.unreadWorkspaceCount(list, ''), 3);
+  assert.equal(P.badgeCount(3), '3');
+  assert.equal(P.badgeCount(99), '99');
+  assert.equal(P.badgeCount(100), '99+');
+});
+
 test('decodeFeedList keeps only actionable items', () => {
   const items = P.decodeFeedList(JSON.parse(`{"items":[
     {"id":"i1","kind":"permissionRequest","status":"pending","request_id":"r1","tool_name":"Bash",
@@ -421,6 +481,40 @@ test('decodeFeedList keeps only actionable items', () => {
   assert.equal(items[0].toolInput, '{"command":"rm -rf build"}');
   assert.equal(items[1].kind, P.FEED_KIND.QUESTION);
   assert.equal(items[1].questions[0].options[1].description, 'second');
+});
+
+test('a settled feed row keeps what it was decided, and reads as its conclusion', () => {
+  const items = P.decodeFeedList(JSON.parse(`{"revision":7,"items":[
+    {"id":"s1","kind":"permissionRequest","status":"resolved","request_id":"r1","tool_name":"Bash",
+     "decision":{"kind":"permission","mode":"always"},"resolved_at":"2026-12-30T10:00:00.000Z"},
+    {"id":"s2","kind":"exitPlan","status":"resolved","request_id":"r2",
+     "decision":{"kind":"exit_plan","mode":"manual","feedback":"add a rollback step"},"resolved_at":"2026-12-30T10:01:00.000Z"},
+    {"id":"s3","kind":"exitPlan","status":"resolved","request_id":"r3","decision":{"kind":"exit_plan","mode":"autoAccept"}},
+    {"id":"s4","kind":"question","status":"resolved","request_id":"r4",
+     "decision":{"kind":"question","selections":["ESLint","Merge"]},"resolved_at":"2026-12-30T10:02:00.000Z"},
+    {"id":"s5","kind":"permissionRequest","status":"expired","request_id":"r5","resolved_at":"2026-12-30T10:03:00.000Z"},
+    {"id":"s6","kind":"permissionRequest","status":"pending","request_id":"r6"},
+    {"id":"s7","kind":"permissionRequest","status":"resolved","request_id":"r7","decision":{"kind":"permission","mode":"deny"}}]}`));
+  assert.equal(items.length, 7);
+  const [s1, s2, s3, s4, s5, s6, s7] = items;
+  assert.equal(s1.decisionKind, 'permission');
+  assert.equal(s1.decisionMode, 'always');
+  assert.equal(s1.resolvedAt, '2026-12-30T10:00:00.000Z');
+  assert.equal(s2.decisionFeedback, 'add a rollback step');
+  assert.deepEqual(s4.decisionSelections, ['ESLint', 'Merge']);
+  assert.equal(s5.decisionKind, '');
+  assert.deepEqual(s5.decisionSelections, []);
+  // The conclusion line of each, as the official app's.
+  assert.equal(P.conclusionOf(s1), P.CONCLUSION.ALWAYS);
+  assert.equal(P.conclusionOf(s2), P.CONCLUSION.REVISED);
+  assert.equal(P.conclusionOf(s3), P.CONCLUSION.APPROVED);
+  assert.equal(P.conclusionOf(s4), P.CONCLUSION.ANSWERED);
+  assert.equal(P.conclusionOf(s5), P.CONCLUSION.EXPIRED);
+  assert.equal(P.conclusionOf(s6), '');
+  assert.equal(P.conclusionOf(s7), P.CONCLUSION.DENIED);
+  assert.equal(P.conclusionOf(Object.assign({}, s1, { decisionMode: 'once' })), P.CONCLUSION.ONCE);
+  assert.equal(P.conclusionOf(Object.assign({}, s1, { decisionMode: 'all' })), P.CONCLUSION.ALL);
+  assert.equal(P.conclusionOf(Object.assign({}, s1, { decisionMode: 'bypass' })), P.CONCLUSION.BYPASS);
 });
 
 test('decodeGateway understands hello and upstream_state', () => {

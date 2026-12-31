@@ -256,6 +256,40 @@ func NewDemo() *Demo {
 		// Shapes checked against cmux v0.65.2.2 (research/feed-item-shapes): UUID
 		// ids with event_id aliasing them, workstream_id and source always present,
 		// tool_input as the tool's input as JSON text, ISO-8601 timestamps in UTC.
+		// The oldest two are settled, so the approvals timeline has rows with a
+		// conclusion from the start: a resolved row carries decision (the
+		// WorkstreamDecision encoding, FeedCoordinator.swift decisionDict) and
+		// resolved_at; an expired one resolved_at only.
+		{
+			"id": "C4D5E6F7-A8B9-4012-B3C4-D5E6F7082930", "event_id": "C4D5E6F7-A8B9-4012-B3C4-D5E6F7082930",
+			"workstream_id": "ws-stream-api", "source": "claude", "kind": "permissionRequest", "status": "resolved",
+			"title": "Bash 命令需要批准", "request_id": "req-old-1", "tool_name": "Bash",
+			"tool_input":   "{\"command\": \"npm test\"}",
+			"workspace_id": "ws-api", "surface_id": "surf-api", "workspace_title": "api-server", "surface_title": "zsh",
+			"decision":    map[string]any{"kind": "permission", "mode": "always"},
+			"created_at":  now.Add(-50 * time.Minute).UTC().Format("2006-01-02T15:04:05.000Z"),
+			"updated_at":  now.Add(-49 * time.Minute).UTC().Format("2006-01-02T15:04:05.000Z"),
+			"resolved_at": now.Add(-49 * time.Minute).UTC().Format("2006-01-02T15:04:05.000Z"),
+		},
+		{
+			"id": "D5E6F7A8-B9C4-5023-C4D5-E6F708293041", "event_id": "D5E6F7A8-B9C4-5023-C4D5-E6F708293041",
+			"workstream_id": "ws-stream-docs", "source": "claude", "kind": "question", "status": "expired",
+			"title": "部署到哪个环境？", "request_id": "req-old-2", "workspace_id": "ws-docs", "surface_id": "surf-docs",
+			"workspace_title": "docs-site", "surface_title": "zsh",
+			"question_prompt": "选择部署目标。", "question_multi_select": false,
+			"questions": []any{
+				map[string]any{
+					"id": "q1", "multi_select": false, "header": "Deploy", "prompt": "选择部署目标。",
+					"options": []any{
+						map[string]any{"id": "staging", "label": "Staging"},
+						map[string]any{"id": "prod", "label": "Production"},
+					},
+				},
+			},
+			"created_at":  now.Add(-30 * time.Minute).UTC().Format("2006-01-02T15:04:05.000Z"),
+			"updated_at":  now.Add(-28 * time.Minute).UTC().Format("2006-01-02T15:04:05.000Z"),
+			"resolved_at": now.Add(-28 * time.Minute).UTC().Format("2006-01-02T15:04:05.000Z"),
+		},
 		{
 			"id": "6F1C2A1E-3B4D-4C5E-9F60-7A8B9C0D1E2F", "event_id": "6F1C2A1E-3B4D-4C5E-9F60-7A8B9C0D1E2F",
 			"workstream_id": "ws-stream-api", "source": "claude", "kind": "permissionRequest", "status": "pending",
@@ -604,6 +638,7 @@ func (d *Demo) resolve(req Request, reply ReplyFunc) {
 		RequestID  string   `json:"request_id"`
 		Mode       string   `json:"mode"`
 		Selections []string `json:"selections"`
+		Feedback   string   `json:"feedback"`
 	}
 	_ = json.Unmarshal(req.Params, &p)
 	if p.RequestID == "" {
@@ -634,16 +669,32 @@ func (d *Demo) resolve(req Request, reply ReplyFunc) {
 		}
 	}
 	d.mu.Lock()
-	kept := d.feed[:0]
 	found := false
 	for _, it := range d.feed {
-		if it["request_id"] == p.RequestID {
-			found = true
+		if it["request_id"] != p.RequestID || it["status"] != "pending" {
 			continue
 		}
-		kept = append(kept, it)
+		// Like the real store, the row stays with what it was decided
+		// (WorkstreamItem.status .resolved(decision, at), encoded by the control
+		// socket as status "resolved" + decision + resolved_at), so a timeline
+		// keeps it with its conclusion; pending_only then leaves it out.
+		found = true
+		it["status"] = "resolved"
+		it["updated_at"] = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+		it["resolved_at"] = it["updated_at"]
+		switch req.Method {
+		case "feed.permission.reply":
+			it["decision"] = map[string]any{"kind": "permission", "mode": p.Mode}
+		case "feed.exit_plan.reply":
+			decision := map[string]any{"kind": "exit_plan", "mode": p.Mode}
+			if p.Feedback != "" {
+				decision["feedback"] = p.Feedback
+			}
+			it["decision"] = decision
+		default:
+			it["decision"] = map[string]any{"kind": "question", "selections": p.Selections}
+		}
 	}
-	d.feed = kept
 	d.mu.Unlock()
 	if !found {
 		// The real handlers do not consult the registry: an unknown or stale

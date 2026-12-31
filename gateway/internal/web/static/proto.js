@@ -1144,6 +1144,119 @@ const WIDE = [
     return out;
   }
 
+  // Search and filter, as the official app's WorkspaceListView narrows the
+  // list: a query and/or "unread only", shown flat (pinned first) instead of
+  // grouped. Mirrors the same-named functions in model/WorkspaceSections.ets.
+
+  /** Whether the filter narrows anything: then the list goes flat instead of grouped. */
+  function filterIsActive(filter) {
+    return String(filter.query || '').trim() !== '' || !!filter.unreadOnly;
+  }
+
+  /** Groups that take part: those with members (an empty group's anchor id is a placeholder). */
+  function liveGroups(groups) {
+    return (groups || []).filter((g) => g.id !== '' && !g.isEmpty);
+  }
+
+  function listedMembers(live) {
+    const listed = new Map();
+    for (const g of live) {
+      for (const id of [g.anchorWorkspaceId].concat(g.memberWorkspaceIds)) {
+        if (id !== '' && !listed.has(id)) {
+          listed.set(id, g);
+        }
+      }
+    }
+    return listed;
+  }
+
+  /**
+   * The group a workspace belongs to: the group its group_id names, failing
+   * that, a group that lists it as a member or as its anchor — the same fact,
+   * spelled twice.
+   */
+  function resolveGroup(ws, live, listed) {
+    const own = live.find((g) => g.id === ws.groupId);
+    return own !== undefined ? own : (listed.get(ws.id) || null);
+  }
+
+  /** The group a workspace belongs to, by the rule the projection uses. */
+  function groupOfWorkspace(ws, groups) {
+    const live = liveGroups(groups);
+    return resolveGroup(ws, live, listedMembers(live));
+  }
+
+  function contains(text, query) {
+    return String(text || '').toLowerCase().indexOf(query) >= 0;
+  }
+
+  /**
+   * Whether a row passes the filter, as the official app's matchesQuery: only
+   * rows with unread activity when asked, and the query (case-insensitive) in
+   * the row's name, preview, directory, one of its terminals' titles or its
+   * group's name.
+   */
+  function matchesWorkspaceFilter(ws, group, filter) {
+    if (filter.unreadOnly && !ws.hasUnread) {
+      return false;
+    }
+    const query = String(filter.query || '').trim().toLowerCase();
+    if (query === '') {
+      return true;
+    }
+    if (contains(displayName(ws), query) || contains(ws.preview, query) || contains(ws.currentDirectory, query)) {
+      return true;
+    }
+    if (ws.terminals.some((t) => contains(t.title, query))) {
+      return true;
+    }
+    return group !== null && contains(group.name, query);
+  }
+
+  /**
+   * The list while a filter is active: a flat run of the matching workspaces,
+   * pinned first and otherwise in the Mac's order (the official app's
+   * filteredWorkspaces), without group headers.
+   */
+  function filterWorkspaceSections(workspaces, groups, filter) {
+    const live = liveGroups(groups);
+    const listed = listedMembers(live);
+    const pinned = [];
+    const rest = [];
+    for (const ws of workspaces || []) {
+      if (matchesWorkspaceFilter(ws, resolveGroup(ws, live, listed), filter)) {
+        (ws.isPinned ? pinned : rest).push(ws);
+      }
+    }
+    const out = [];
+    const counts = new Map();
+    for (const ws of pinned.concat(rest)) {
+      out.push({ kind: SECTION_WORKSPACE, group: null, ws: ws, collapsed: false, unreadCount: ws.unreadCount, showDirectory: false });
+      const name = displayName(ws);
+      if (name !== '') {
+        counts.set(name, (counts.get(name) || 0) + 1);
+      }
+    }
+    // Same names show their directory here too, so the rows can be told apart.
+    for (const s of out) {
+      s.showDirectory = (counts.get(displayName(s.ws)) || 0) > 1;
+    }
+    return out;
+  }
+
+  /**
+   * How many workspaces other than `excludingId` have unread activity: the
+   * count the official app folds into the terminal page's back button ("‹ 3").
+   */
+  function unreadWorkspaceCount(workspaces, excludingId) {
+    return (workspaces || []).filter((ws) => ws.hasUnread && ws.id !== excludingId).length;
+  }
+
+  /** "99+" once a count reaches three digits, like the unread badges. */
+  function badgeCount(n) {
+    return n > 99 ? '99+' : String(n);
+  }
+
   const FEED_KIND = { PERMISSION: 'permissionRequest', QUESTION: 'question', EXIT_PLAN: 'exitPlan' };
 
   function decodeQuestions(value) {
@@ -1210,7 +1323,12 @@ const WIDE = [
     return out;
   }
 
-  /** Decodes feed.list; only pending, actionable items are returned. */
+  /**
+   * Decodes feed.list: the actionable kinds it carries. With pending_only (the
+   * badge and the pending list) that is only what awaits an answer; without it,
+   * the whole timeline, resolved and expired rows included, each with what it
+   * was decided. Mirrors decodeFeedList in model/CmuxProtocol.ets.
+   */
   function decodeFeedList(result) {
     const rec = asObject(result);
     const items = [];
@@ -1223,6 +1341,7 @@ const WIDE = [
       if (kinds.indexOf(kind) < 0) {
         continue;
       }
+      const decision = asObject(it.decision);
       const item = {
         id: str(it.id),
         kind: kind,
@@ -1240,13 +1359,50 @@ const WIDE = [
         questionMultiSelect: bool(it.question_multi_select),
         defaultMode: str(it.default_mode),
         planSummary: str(it.plan_summary),
-        createdAt: str(it.created_at)
+        createdAt: str(it.created_at),
+        resolvedAt: str(it.resolved_at),
+        decisionKind: decision === null ? '' : str(decision.kind),
+        decisionMode: decision === null ? '' : str(decision.mode),
+        decisionFeedback: decision === null ? '' : str(decision.feedback),
+        decisionSelections: decision === null ? [] : stringList(decision.selections)
       };
       if (item.requestId !== '') {
         items.push(item);
       }
     }
     return items;
+  }
+
+  /** What a settled row says, as the official app's inline conclusion line; see conclusionOf. */
+  const CONCLUSION = {
+    EXPIRED: 'expired', ONCE: 'once', ALWAYS: 'always', ALL: 'all', BYPASS: 'bypass',
+    DENIED: 'denied', REVISED: 'revised', APPROVED: 'approved', ANSWERED: 'answered'
+  };
+
+  /**
+   * How a settled row reads: an expired request, or the decision it got. A
+   * permission's modes map to their own words; a plan that went back with
+   * revise text was revised, otherwise approved or denied; a question was
+   * answered. '' while the row is still pending.
+   */
+  function conclusionOf(item) {
+    if (item.status === 'expired') {
+      return CONCLUSION.EXPIRED;
+    }
+    if (item.status !== 'resolved') {
+      return '';
+    }
+    if (item.decisionKind === 'question') {
+      return CONCLUSION.ANSWERED;
+    }
+    if (item.decisionMode === 'deny') {
+      return CONCLUSION.DENIED;
+    }
+    if (item.decisionKind === 'exit_plan') {
+      return item.decisionFeedback !== '' ? CONCLUSION.REVISED : CONCLUSION.APPROVED;
+    }
+    const byMode = { once: CONCLUSION.ONCE, always: CONCLUSION.ALWAYS, all: CONCLUSION.ALL, bypass: CONCLUSION.BYPASS };
+    return byMode[item.decisionMode] || CONCLUSION.APPROVED;
   }
 
   function decodeEvent(rec) {
@@ -1665,6 +1821,8 @@ const WIDE = [
     encodeKey: encodeKey,
     ModifierState: ModifierState,
     decodeFeedList: decodeFeedList,
+    CONCLUSION: CONCLUSION,
+    conclusionOf: conclusionOf,
     decodeEvent: decodeEvent,
     decodeGateway: decodeGateway,
     primaryTerminal: primaryTerminal,
@@ -1673,6 +1831,12 @@ const WIDE = [
     projectWorkspaceSections: projectWorkspaceSections,
     lastPathSegment: lastPathSegment,
     NO_WORKSPACE: NO_WORKSPACE,
+    filterIsActive: filterIsActive,
+    groupOfWorkspace: groupOfWorkspace,
+    matchesWorkspaceFilter: matchesWorkspaceFilter,
+    filterWorkspaceSections: filterWorkspaceSections,
+    unreadWorkspaceCount: unreadWorkspaceCount,
+    badgeCount: badgeCount,
     parseHash: parseHash,
     isReadOnlyMethod: isReadOnlyMethod,
     describeError: describeError,

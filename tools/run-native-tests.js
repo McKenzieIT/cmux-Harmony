@@ -127,6 +127,15 @@ function decodeCapture(outDir) {
     const sb = P.projectWorkspaceSections(b.workspaces, b.groups, undecided);
     const headers = sa.filter((s) => s.kind === 'group').length;
     say(same(sa, sb), 'grouped list: ' + headers + ' header(s), ' + (sa.length - headers) + ' rows (' + sa.filter((s) => s.kind === 'workspace' && s.showDirectory).length + ' showing a directory); ArkTS and web project identically');
+    // Search and filter are mirrored too: a query from the first workspace's
+    // title and "unread only" narrow both ends the same way.
+    const { filterWorkspaceSections } = require(path.join(outDir, 'model', 'WorkspaceSections.js'));
+    const query = a.workspaces.length > 0 ? a.workspaces[0].title.substring(0, 2) : '';
+    for (const filter of [{ query: query, unreadOnly: false }, { query: '', unreadOnly: true }]) {
+      const fa = filterWorkspaceSections(a.workspaces, a.groups, filter);
+      const fb = P.filterWorkspaceSections(b.workspaces, b.groups, filter);
+      say(same(fa, fb), 'filter ' + JSON.stringify(filter) + ': ' + fa.length + ' row(s); ArkTS and web filter identically');
+    }
   }
 
   for (const r of frames.replays || []) {

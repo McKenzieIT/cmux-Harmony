@@ -29,7 +29,12 @@ const EMPTY_ITEM: FeedItem = {
   questionMultiSelect: false,
   defaultMode: '',
   planSummary: '',
-  createdAt: ''
+  createdAt: '',
+  resolvedAt: '',
+  decisionKind: '',
+  decisionMode: '',
+  decisionFeedback: '',
+  decisionSelections: []
 };
 
 /** The plan modes the overflow offers besides the primary one; deny is appended as the danger action. */

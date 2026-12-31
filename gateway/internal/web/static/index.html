@@ -18,7 +18,7 @@
 <body>
   <div class="app">
     <header class="topbar">
-      <button id="nav-back" class="icon-btn hidden" aria-label="返回">‹</button>
+      <button id="nav-back" class="icon-btn hidden" aria-label="返回">‹<span id="nav-back-badge" class="back-badge hidden"></span></button>
       <div class="status">
         <span id="status-dot" class="dot"></span>
         <span id="status-text" class="status-text">未连接</span>
@@ -44,7 +44,12 @@
       </section>
 
       <section id="screen-list" class="screen hidden">
+        <div class="ws-search">
+          <input id="ws-query" class="input" type="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="搜索工作区" enterkeyhint="search" aria-label="搜索工作区">
+          <button id="ws-unread" class="chip-btn" aria-pressed="false" aria-label="只看未读的工作区">未读</button>
+        </div>
         <div id="ws-empty" class="empty hidden">还没有工作区</div>
+        <div id="ws-filter-empty" class="empty hidden"><span id="ws-filter-empty-text"></span><button id="ws-show-all" class="btn small hidden">显示全部</button></div>
         <div id="workspace-list" class="ws-list"></div>
         <button id="ws-new" class="btn">＋ 新建工作区</button>
         <button id="unpair" class="btn subtle">取消配对</button>
@@ -85,6 +90,21 @@
       </section>
 
       <section id="screen-feed" class="screen hidden">
+        <div class="feed-filter">
+          <span class="feed-hint">已处理的请求保留在这里，并注明结果</span>
+          <button id="feed-pending" class="chip-btn" aria-pressed="false">仅待处理</button>
+        </div>
+        <div id="feed-offline" class="feed-offline hidden">
+          <span class="warn-mark" aria-hidden="true">⚠</span>
+          <div>
+            <div class="title">审批已离线</div>
+            <div class="detail">显示的是最近从 Mac 同步的内容。</div>
+          </div>
+        </div>
+        <div id="feed-unavailable" class="empty hidden">
+          <p>Mac 上的 cmux 版本不支持审批列表，请更新 cmux。</p>
+          <button id="feed-retry" class="btn small">重试</button>
+        </div>
         <div id="feed-empty" class="empty hidden">没有待处理的请求</div>
         <div id="feed-list" class="feed-list"></div>
       </section>

@@ -385,6 +385,7 @@ export interface FeedQuestion {
 export interface FeedItem {
   id: string;
   kind: string;
+  /** pending | resolved | expired | telemetry; a timeline keeps the resolved and expired rows too. */
   status: string;
   title: string;
   requestId: string;
@@ -400,11 +401,69 @@ export interface FeedItem {
   defaultMode: string;
   planSummary: string;
   createdAt: string;
+  /** When a resolved or expired row was decided or timed out (ISO 8601); '' while pending. */
+  resolvedAt: string;
+  /** What it was decided with, for a resolved row: kind permission | exit_plan | question. */
+  decisionKind: string;
+  /** The permission or plan mode it was decided with; '' for a question. */
+  decisionMode: string;
+  /** The revise text of an exit plan that was sent back. */
+  decisionFeedback: string;
+  /** The answers a question got, one per question. */
+  decisionSelections: string[];
 }
 
 export const FEED_KIND_PERMISSION: string = 'permissionRequest';
 export const FEED_KIND_QUESTION: string = 'question';
 export const FEED_KIND_EXIT_PLAN: string = 'exitPlan';
+
+/** What a settled row says, as the official app's inline conclusion line; see conclusionLabel. */
+export const CONCLUSION_EXPIRED: string = 'expired';
+export const CONCLUSION_ONCE: string = 'once';
+export const CONCLUSION_ALWAYS: string = 'always';
+export const CONCLUSION_ALL: string = 'all';
+export const CONCLUSION_BYPASS: string = 'bypass';
+export const CONCLUSION_DENIED: string = 'denied';
+export const CONCLUSION_REVISED: string = 'revised';
+export const CONCLUSION_APPROVED: string = 'approved';
+export const CONCLUSION_ANSWERED: string = 'answered';
+
+/**
+ * How a settled row reads: an expired request, or the decision it got. A
+ * permission's modes map to their own words; a plan that went back with
+ * revise text was revised, otherwise approved or denied; a question was
+ * answered. '' while the row is still pending.
+ */
+export function conclusionOf(item: FeedItem): string {
+  if (item.status === 'expired') {
+    return CONCLUSION_EXPIRED;
+  }
+  if (item.status !== 'resolved') {
+    return '';
+  }
+  if (item.decisionKind === 'question') {
+    return CONCLUSION_ANSWERED;
+  }
+  if (item.decisionMode === 'deny') {
+    return CONCLUSION_DENIED;
+  }
+  if (item.decisionKind === 'exit_plan') {
+    return item.decisionFeedback !== '' ? CONCLUSION_REVISED : CONCLUSION_APPROVED;
+  }
+  if (item.decisionMode === 'once') {
+    return CONCLUSION_ONCE;
+  }
+  if (item.decisionMode === 'always') {
+    return CONCLUSION_ALWAYS;
+  }
+  if (item.decisionMode === 'all') {
+    return CONCLUSION_ALL;
+  }
+  if (item.decisionMode === 'bypass') {
+    return CONCLUSION_BYPASS;
+  }
+  return CONCLUSION_APPROVED;
+}
 
 function decodeQuestions(value: Object | null | undefined): FeedQuestion[] {
   const out: FeedQuestion[] = [];
@@ -492,7 +551,12 @@ export function composeQuestionSelections(questions: FeedQuestion[], drafts: Que
 /** Stands for "type my own answer" in a draft's option ids (the Mac's own card does the same). */
 export const CUSTOM_ANSWER_ID: string = '__custom__';
 
-/** Decodes feed.list; only pending, actionable items are returned. */
+/**
+ * Decodes feed.list: the actionable kinds it carries. With pending_only (the
+ * badge and the pending list) that is only what awaits an answer; without it,
+ * the whole timeline, resolved and expired rows included, each with what it
+ * was decided.
+ */
 export function decodeFeedList(result: Object | null | undefined): FeedItem[] {
   const out: FeedItem[] = [];
   const rec = asRecord(result);
@@ -504,6 +568,7 @@ export function decodeFeedList(result: Object | null | undefined): FeedItem[] {
     if (kind !== FEED_KIND_PERMISSION && kind !== FEED_KIND_QUESTION && kind !== FEED_KIND_EXIT_PLAN) {
       continue;
     }
+    const decision = asRecord(it['decision']);
     const item: FeedItem = {
       id: asString(it['id']),
       kind: kind,
@@ -521,7 +586,12 @@ export function decodeFeedList(result: Object | null | undefined): FeedItem[] {
       questionMultiSelect: asBool(it['question_multi_select']),
       defaultMode: asString(it['default_mode']),
       planSummary: asString(it['plan_summary']),
-      createdAt: asString(it['created_at'])
+      createdAt: asString(it['created_at']),
+      resolvedAt: asString(it['resolved_at']),
+      decisionKind: decision === null ? '' : asString(decision['kind']),
+      decisionMode: decision === null ? '' : asString(decision['mode']),
+      decisionFeedback: decision === null ? '' : asString(decision['feedback']),
+      decisionSelections: decision === null ? [] : stringList(decision['selections'])
     };
     if (item.requestId !== '') {
       out.push(item);

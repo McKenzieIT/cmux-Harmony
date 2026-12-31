@@ -40,7 +40,7 @@ struct Index {
   @Builder
   destinationBuilder(name: string) {
     if (name === 'terminal') {
-      TerminalView()
+      TerminalView({ stack: this.pathStack })
     } else if (name === 'feed') {
       FeedView()
     }

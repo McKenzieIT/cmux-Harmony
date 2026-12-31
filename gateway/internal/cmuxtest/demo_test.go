@@ -441,18 +441,108 @@ func TestDemoQuestionAnswerShape(t *testing.T) {
 
 func demoFeedRequestIDs(t *testing.T, feedList Handler) []string {
 	t.Helper()
+	out := make([]string, 0)
+	for _, it := range demoFeedItems(t, feedList, true) {
+		out = append(out, it["request_id"].(string))
+	}
+	return out
+}
+
+/** The rows feed.list answers; the demo builds the slice as []any, the wire would carry JSON. */
+func demoFeedItems(t *testing.T, feedList Handler, pendingOnly bool) []demoFeedItem {
+	t.Helper()
 	var result map[string]any
-	feedList(Request{Params: json.RawMessage(`{"pending_only":true}`)}, func(_ bool, res any, code, message string) {
+	feedList(Request{Params: json.RawMessage(`{"pending_only":` + fmt.Sprint(pendingOnly) + `}`)}, func(_ bool, res any, code, message string) {
 		if res != nil {
 			result, _ = res.(map[string]any)
 		}
 	})
-	items, _ := result["items"].([]demoFeedItem)
-	out := make([]string, 0, len(items))
-	for _, it := range items {
-		out = append(out, it["request_id"].(string))
+	out := make([]demoFeedItem, 0)
+	switch items := result["items"].(type) {
+	case []any:
+		for _, it := range items {
+			if row, ok := it.(demoFeedItem); ok {
+				out = append(out, row)
+			}
+		}
+	case []demoFeedItem:
+		out = append(out, items...)
 	}
 	return out
+}
+
+// TestDemoFeedTimeline: the approvals timeline reads feed.list without
+// pending_only, and like a real cmux the demo keeps a settled row with what it
+// was decided (status "resolved" + decision + resolved_at, as the control
+// socket encodes WorkstreamItem.status), while pending_only leaves it out.
+func TestDemoFeedTimeline(t *testing.T) {
+	d := NewDemo()
+	defer d.Close()
+	list := func(pendingOnly bool) []demoFeedItem {
+		return demoFeedItems(t, d.handlers["feed.list"], pendingOnly)
+	}
+	byID := func(items []demoFeedItem, id string) demoFeedItem {
+		for _, it := range items {
+			if it["request_id"] == id {
+				return it
+			}
+		}
+		return nil
+	}
+	all := list(false)
+	if len(all) != 5 {
+		t.Fatalf("the timeline lists every actionable row, got %d: %v", len(all), demoFeedRequestIDs(t, d.handlers["feed.list"]))
+	}
+	// Newest first: the settled fixtures are the oldest two and come last (the expired one is the newer of them).
+	if all[0]["request_id"] != "req-3" || all[3]["request_id"] != "req-old-2" || all[4]["request_id"] != "req-old-1" {
+		t.Fatalf("the timeline is newest first, got %v …", all[0]["request_id"])
+	}
+	if it := byID(all, "req-old-1"); it["status"] != "resolved" || it["decision"].(map[string]any)["mode"] != "always" || it["resolved_at"] == "" {
+		t.Fatalf("a resolved row carries status, decision and resolved_at, got %v", it)
+	}
+	if it := byID(all, "req-old-2"); it["status"] != "expired" || it["resolved_at"] == "" || it["decision"] != nil {
+		t.Fatalf("an expired row carries resolved_at and no decision, got %v", it)
+	}
+	if got := demoFeedRequestIDs(t, d.handlers["feed.list"]); len(got) != 3 {
+		t.Fatalf("pending_only leaves the settled rows out, got %v", got)
+	}
+
+	reply := func(method string, params map[string]any) bool {
+		t.Helper()
+		encoded, _ := json.Marshal(params)
+		var ok bool
+		d.handlers[method](Request{Method: method, Params: encoded}, func(o bool, _ any, c, m string) {
+			if !o {
+				t.Fatalf("%s failed: %s %s", method, c, m)
+			}
+			ok = o
+		})
+		return ok
+	}
+	reply("feed.permission.reply", map[string]any{"request_id": "req-1", "mode": "once"})
+	reply("feed.exit_plan.reply", map[string]any{"request_id": "req-3", "mode": "manual", "feedback": "add a rollback step"})
+	reply("feed.question.reply", map[string]any{"request_id": "req-2", "selections": []string{"ESLint", "Merge"}})
+	if got := demoFeedRequestIDs(t, d.handlers["feed.list"]); len(got) != 0 {
+		t.Fatalf("everything answered, the pending list should be empty, got %v", got)
+	}
+	all = list(false)
+	if len(all) != 5 {
+		t.Fatalf("the timeline keeps every row once settled, got %d", len(all))
+	}
+	if it := byID(all, "req-1"); it["status"] != "resolved" || it["decision"].(map[string]any)["kind"] != "permission" || it["decision"].(map[string]any)["mode"] != "once" {
+		t.Fatalf("the permission row reads allowed once, got %v", it)
+	}
+	if it := byID(all, "req-3"); it["decision"].(map[string]any)["feedback"] != "add a rollback step" {
+		t.Fatalf("a plan sent back carries its reason, got %v", it["decision"])
+	}
+	if it := byID(all, "req-2"); it["decision"].(map[string]any)["kind"] != "question" {
+		t.Fatalf("the question row carries its answers, got %v", it["decision"])
+	}
+	// Like the real handlers, an unknown or already-settled request is still delivered and changes nothing.
+	reply("feed.permission.reply", map[string]any{"request_id": "req-1", "mode": "deny"})
+	if it := byID(list(false), "req-1"); it["decision"].(map[string]any)["mode"] != "once" {
+		t.Fatalf("a settled row is not settled again, got %v", it["decision"])
+	}
 }
 
 // TestDemoSplitAndReadText: the terminal menu's two actions against the demo.

@@ -148,9 +148,14 @@ export class CmuxApi {
     return this.conn.request('mobile.terminal.paste', params);
   }
 
-  /** Pending permission requests, questions and plan-mode prompts. */
-  feedList(): Promise<RpcResult> {
-    const params: FeedListParams = { pending_only: true };
+  /**
+   * The agent feed. Pending only (what awaits an answer) for the badge and
+   * the pending list; without it the whole timeline, resolved and expired
+   * rows included — newer first, at most 200 rows and cut to the frame budget
+   * by cmux, so it is fetched only while the approvals page shows it.
+   */
+  feedList(pendingOnly: boolean = true): Promise<RpcResult> {
+    const params: FeedListParams = { pending_only: pendingOnly };
     return this.conn.request('feed.list', params);
   }
 

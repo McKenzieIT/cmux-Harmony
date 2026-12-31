@@ -240,6 +240,40 @@ export struct HomeView {
     .alignItems(VerticalAlign.Center)
   }
 
+  /**
+   * Search and filter over the list, as the official app's search bar and
+   * filter menu: a query, and "unread" only. While either narrows the list
+   * it goes flat — matching rows, pinned first — without group headers.
+   */
+  @Builder
+  searchBar() {
+    Row({ space: 8 }) {
+      TextInput({ text: '', placeholder: $r('app.string.home_search_hint') })
+        .layoutWeight(1)
+        .height(36)
+        .fontSize(14)
+        .fontColor($r('app.color.text_primary'))
+        .backgroundColor($r('app.color.background'))
+        .borderRadius(10)
+        .enterKeyType(EnterKeyType.Search)
+        .onChange((value: string) => {
+          this.store.setQuery(value);
+        })
+      Button($r('app.string.home_unread_only'), { type: ButtonType.Capsule })
+        .height(32)
+        .fontSize(12)
+        .fontColor(this.store.unreadOnly ? $r('app.color.on_accent') : $r('app.color.text_secondary'))
+        .backgroundColor(this.store.unreadOnly ? $r('app.color.accent') : $r('app.color.background'))
+        .onClick(() => {
+          this.store.setUnreadOnly(!this.store.unreadOnly);
+        })
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 2, bottom: 8 })
+    .backgroundColor($r('app.color.surface'))
+    .alignItems(VerticalAlign.Center)
+  }
+
   @Builder
   sheetButton(label: Resource, danger: boolean, action: () => void) {
     Button(label, { type: ButtonType.Capsule })
@@ -405,6 +439,7 @@ export struct HomeView {
             .padding(12)
             .alignSelf(ItemAlign.Stretch)
         }
+        this.searchBar()
         Refresh({ refreshing: this.refreshing!! }) {
           if (!this.store.workspacesLoaded) {
             // First answer has not arrived yet; this is not the same as an empty Mac.
@@ -425,6 +460,28 @@ export struct HomeView {
             }
             .width('100%')
             .padding(32)
+          } else if (this.store.filterActive && this.store.sections.length === 0) {
+            // The query or the unread filter hid every row. A filter that
+            // hides everything offers the way back; a query that matches
+            // nothing only says so, as "show all" would not help it.
+            Column({ space: 10 }) {
+              Text(this.store.query.trim() !== '' ? $r('app.string.home_search_empty') : $r('app.string.home_unread_empty'))
+                .fontSize(14)
+                .fontColor($r('app.color.text_secondary'))
+              if (this.store.query.trim() === '') {
+                Button($r('app.string.home_show_all'), { type: ButtonType.Capsule })
+                  .height(36)
+                  .fontSize(13)
+                  .fontColor($r('app.color.text_primary'))
+                  .backgroundColor($r('app.color.background'))
+                  .onClick(() => {
+                    this.store.setUnreadOnly(false);
+                  })
+              }
+            }
+            .width('100%')
+            .padding({ left: 24, right: 24, top: 32, bottom: 32 })
+            .justifyContent(FlexAlign.Center)
           } else {
             List() {
               ForEach(this.store.sections, (item: WorkspaceSection) => {
@@ -440,6 +497,8 @@ export struct HomeView {
                       }
                     })
                   } else {
+                    // A flat row while a filter narrows the list, else a member
+                    // row under its header or an ungrouped one.
                     WorkspaceRow({
                       ws: item.ws,
                       member: item.group !== null,
