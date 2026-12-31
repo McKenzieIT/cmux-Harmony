@@ -70,7 +70,7 @@ entry/src/main/ets
 ├── core/
 │   ├── cmux/        CmuxConnection（WebSocket、请求复用、重连）、CmuxApi（方法封装）
 │   ├── pairing/     配对链接解析、令牌与地址存储
-│   ├── terminal/    CharWidth（字符占几格）、Cluster（字符分组定位）、GridModel（网格状态）、DisplayStore（字号等显示设置）
+│   ├── terminal/    CharWidth（字符占几格）、Cluster（字符分组定位）、GridModel（网格状态）、ScrollbackModel（回看历史的冻结画面）、DisplayStore（字号等显示设置）
 │   ├── GroupCollapseStore.ets   分组的本机折叠表（Preferences）
 │   └── Poller.ets   自适应间隔的轮询器
 ├── store/      AppStore：唯一的状态中心（@ObservedV2）
@@ -80,7 +80,7 @@ entry/src/main/ets
 
 - **界面**：ArkUI，状态管理 V2（`@ObservedV2` / `@Trace` / `@ComponentV2` / `@Local` / `@Param` / `@Event`），`Navigation` + `NavPathStack` 路由。
 - **配对**：扫码（Scan Kit 系统扫码界面）得到 `cmux-harmony://pair?...` 链接，或手动输入。地址存 Preferences，令牌存 Asset Store（系统加密）。同一个链接也可以直接打开 App（`module.json5` 里注册了 `cmux-harmony` scheme）。
-- **纯逻辑与系统库分离**：`Json`、`CmuxProtocol`、`WorkspaceSections`、`CharWidth`、`Cluster`、`GridModel`、`PairingLink`、`Poller` 不 import 任何 `@kit.*`，所以能用 hypium 本地单元测试覆盖（`entry/src/test`）。
+- **纯逻辑与系统库分离**：`Json`、`CmuxProtocol`、`WorkspaceSections`、`CharWidth`、`Cluster`、`GridModel`、`ScrollbackModel`、`PairingLink`、`Poller` 不 import 任何 `@kit.*`，所以能用 hypium 本地单元测试覆盖（`entry/src/test`）。
 
 ## 刷新策略
 
@@ -89,13 +89,14 @@ cmux 的本地接口不推送终端内容，也不推送新的待审批项，所
 | 数据 | 方式 | 间隔 |
 | --- | --- | --- |
 | 终端画面 | `mobile.terminal.replay` 轮询当前打开的终端，**带 `max_scrollback_rows: 0`** | 有变化 0.35 s，连续无变化逐步放慢到 2.5 s；发送输入后立即刷新 |
+| 回看历史（只在用户往回看时） | `mobile.terminal.replay` 带 `anchor: "screen"` + `max_scrollback_rows: 500 → 1000 → 2000 → 4000` | 一次一拉：到顶再往前才拉下一次；回看期间实时轮询暂停，回到底部恢复并立刻拉一次 |
 | 待审批列表（角标、审批页的待办） | `feed.list {pending_only:true}` | 1.5 s；收到 `feed` / `agent` / `notification` 类事件立即刷新 |
 | 审批时间线（只在审批页打开时） | `feed.list {pending_only:false}` | 5 s；同样的事件立即刷新；离开审批页即停 |
 | 工作区列表 | `mobile.workspace.list` | 10 s；收到任何非 `mobile` 类事件立即刷新 |
 
 在真机上对着模拟 cmux 实测（2026-12-29，从网关的请求日志读取）：打开终端页后约 0.1 s 发出第一次拉取；画面每秒变化时约每秒 2 次；画面静止时间隔精确为 2.50 s；终端未就绪时 1.5 s 重试；发送输入后 3 ms 内拉取；离开终端页或进后台后不再请求；连接建立时只刷新一次（工作区列表 +5 ms、审批 +9 ms），之后 1.5 s / 10 s。
 
-每次拉取在 Mac 主线程上是同步的网格捕获。对着真实 cmux 实测（2026-12-29）：不带行数限制时回答里带回滚历史（省略参数时默认 4000 行；1.2–2.4 MB，Mac 主线程 106–222 ms，往返 0.4–1.2 s）；带 `max_scrollback_rows: 0` 只有屏幕内容（8–48 KB，Mac 侧 6 ms，往返 9–23 ms）。客户端不绘制回滚历史，所以一律带 0，并且只拉当前可见的终端、不并发拉多个。以后做"回看历史"时按需带 `anchor: "screen"` + 行数再拉一次即可，纯只读（见 protocol.md）；不走 `mobile.terminal.scroll`，那会滚动 Mac 上的真实视口。
+每次拉取在 Mac 主线程上是同步的网格捕获。对着真实 cmux 实测（2026-12-29）：不带行数限制时回答里带回滚历史（省略参数时默认 4000 行；1.2–2.4 MB，Mac 主线程 106–222 ms，往返 0.4–1.2 s）；带 `max_scrollback_rows: 0` 只有屏幕内容（8–48 KB，Mac 侧 6 ms，往返 9–23 ms）。实时轮询不绘制回滚历史，所以一律带 0，并且只拉当前可见的终端、不并发拉多个。「回看历史」是另一条路：用户往回看时才按需发一次 `anchor: "screen"` + 行数的 replay（见下文"回看历史"），纯只读；不走 `mobile.terminal.scroll`，那会滚动 Mac 上的真实视口。
 
 "画面没变"靠比较内容：真实 cmux 的 `render_revision` 每次抓取都加一（它是抓取计数器，不是内容版本），所以 `GridModel` 用帧内容的签名（尺寸、光标、样式、全部 span）判断 `Unchanged`，轮询才会按设计放慢。
 
@@ -142,6 +143,16 @@ cmux 的本地接口不推送终端内容，也不推送新的待审批项，所
 - 回复成功后，两端**立刻把这一行标成已解决**并带上刚发出的决定（模式、修改意见、回答），不等下一次时间线刷新；Mac 自己的记录随后到达时覆盖它。cmux 的本地接口不校验回复内容、也不查注册表，所以这个"本地先结算"是唯一能立刻给出反馈的地方。
 - **离线横幅**：网关或 cmux 连不上、而页面上还有上次同步下来的行时，顶部挂一条「审批已离线」——缓存的行不消失，但不会被误认为是实时的；连上后自动去掉。
 - Mac 上的 cmux 太旧、没有 `feed.list`（`method_not_found`）时，页面说明这一点并给「重试」，而不是显示一条空时间线。
+
+## 回看历史
+
+终端往上滚能看到屏幕上方的输出，照官方 iOS 版的本地回滚（`MobileTerminalScrollbackPreference`：默认 4000 行、上限 20000，只对主屏有效）——但官方版是把历史预加载进手机自己的 libghostty 表面、滚动不发任何请求；我们没有本地终端，只有网格，所以历史靠**按需拉一帧**：`mobile.terminal.replay {anchor: "screen", max_scrollback_rows: N}`，纯只读、不动 Mac 的视口。
+
+- **入口**：工具栏的「↑」按钮；网格比视图高时，滚到屏幕顶部继续往上也会进入（按手机宽度时网格恰好填满视图、滚不动，按钮就是唯一的入口）。alternate 屏幕没有回滚，不给入口。
+- **快照语义**（照 iOS "先在本地镜像生效"的手感）：拉回来的帧连同屏幕冻结成一幅画面（`ScrollbackModel`，两端各一份：历史行在上、屏幕在下，`scrollback_spans` 的行号 `0..<scrollback_rows` 旧→新），画布按它的高度重排，**视口平移同样的行数，手指下的行不动**。回看期间实时轮询暂停，画面不跳。
+- **翻页**：第一次拉 500 行；滚到画面顶部再拉下一次，翻倍到 1000、2000、4000（上限），新画面替换旧的、视口仍按新增行数平移；拉到的比要的少说明历史已经拉全，再往上只提示一次「没有更早的历史了」。
+- **回到实时**：向下滚回屏幕末尾，或点浮动按钮「回到底部」，画面丢弃、画布缩回、轮询恢复并立刻拉一次。发送任何输入也先回到实时，好看得到结果。
+- 真实 Mac 上一帧 4000 行约 1.2–2.4 MB、Mac 侧 100–220 ms（实测），所以不照搬"每次都带 4000 行"，而是按需、按级增量。只读配对也能回看（它是纯读，不带视口上报也能拉）。
 
 ## 只读配对
 

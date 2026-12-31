@@ -60,6 +60,12 @@ export interface RenderGrid {
   anchor: string;
   historyRows: number;
   scrollbackRows: number;
+  /**
+   * The history rows above the screen, only in a frame fetched with
+   * max_scrollback_rows > 0: row 0..<scrollbackRows, oldest first (a live
+   * poll carries 0 and this is empty).
+   */
+  scrollbackSpans: GridSpan[];
 }
 
 function decodeStyle(rec: JsonRecord): GridStyle {
@@ -136,7 +142,8 @@ export function decodeRenderGrid(value: Object | null | undefined): RenderGrid |
     activeScreen: asString(rec['active_screen']),
     anchor: asString(rec['anchor']),
     historyRows: asNumber(rec['history_rows']),
-    scrollbackRows: asNumber(rec['scrollback_rows'])
+    scrollbackRows: asNumber(rec['scrollback_rows']),
+    scrollbackSpans: decodeSpans(rec['scrollback_spans'])
   };
   return grid;
 }

@@ -28,7 +28,8 @@ function grid(full: boolean, epoch: string, revision: number, spans: GridSpan[],
     activeScreen: 'primary',
     anchor: 'screen',
     historyRows: 0,
-    scrollbackRows: 0
+    scrollbackRows: 0,
+    scrollbackSpans: []
   };
   return g;
 }

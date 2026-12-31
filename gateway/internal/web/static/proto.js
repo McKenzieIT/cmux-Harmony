@@ -769,6 +769,112 @@ const WIDE = [
     }
   }
 
+  // ---------------------------------------------------------------- scrollback
+  // Looking back through a terminal's history, as the official app's local
+  // scrollback does: a frame fetched with max_scrollback_rows > 0 becomes a
+  // frozen picture (history rows above, the screen below) that the live polls
+  // do not touch until the user is back at the bottom. Mirrors
+  // core/terminal/ScrollbackModel.ets in the native app.
+
+  /** How far back a history fetch reaches, in rows; the next fetch doubles it, up to the cap. */
+  const HISTORY_FIRST_ROWS = 500;
+  /** The most history one terminal keeps for scrolling, like the official app's default depth. */
+  const HISTORY_MAX_ROWS = 4000;
+
+  /**
+   * How many history rows to ask for next: the first depth, then double, up to
+   * the cap. 0 once the cap was reached, so the caller knows not to fetch again.
+   */
+  function nextHistoryRows(current) {
+    if (current <= 0) {
+      return HISTORY_FIRST_ROWS;
+    }
+    if (current >= HISTORY_MAX_ROWS) {
+      return 0;
+    }
+    return Math.min(HISTORY_MAX_ROWS, current * 2);
+  }
+
+  class ScrollbackModel {
+    constructor() {
+      /** History rows then screen rows; empty until a history fetch arrives. */
+      this.rows = [];
+      this.columns = 0;
+      this.styles = [];
+      /** Index in rows of the first screen row (= the number of history rows). */
+      this.screenAt = 0;
+    }
+
+    get isEmpty() { return this.rows.length === 0; }
+    get columnCount() { return this.columns; }
+    get rowCount() { return this.rows.length; }
+    /** How many history rows the picture holds above the screen. */
+    get historyCount() { return this.screenAt; }
+
+    rowAt(index) {
+      if (index < 0 || index >= this.rows.length) {
+        return { spans: [] };
+      }
+      return this.rows[index];
+    }
+
+    /**
+     * Whether this history frame is usable for the grid already on screen: the
+     * same width and the same number of screen rows, so its rows can take the
+     * place of the live ones without a re-layout.
+     */
+    fits(grid, liveColumns, liveRows) {
+      return grid.columns === liveColumns && grid.rows === liveRows && grid.full;
+    }
+
+    /** Takes a history frame (anchor "screen" with max_scrollback_rows) as the picture to show. */
+    attach(grid) {
+      const byRow = [];
+      for (let i = 0; i < grid.scrollbackRows + grid.rows; i++) {
+        byRow.push(null);
+      }
+      const put = (row, s) => {
+        if (byRow[row] === null) {
+          byRow[row] = [];
+        }
+        byRow[row].push(s);
+      };
+      // scrollback_spans are indexed 0..<scrollback_rows, oldest first; row_spans are the screen's own rows.
+      for (const s of grid.scrollbackSpans) {
+        if (s.row >= 0 && s.row < grid.scrollbackRows) {
+          put(s.row, s);
+        }
+      }
+      for (const s of grid.rowSpans) {
+        if (s.row >= 0 && s.row < grid.rows) {
+          put(s.row + grid.scrollbackRows, s);
+        }
+      }
+      this.rows = byRow.map((list) => ({ spans: list || [] }));
+      this.columns = grid.columns;
+      this.styles = grid.styles;
+      this.screenAt = grid.scrollbackRows;
+    }
+
+    /** Lets the picture go: the live grid is on screen again. */
+    clear() {
+      this.rows = [];
+      this.columns = 0;
+      this.styles = [];
+      this.screenAt = 0;
+    }
+
+    /** The style with the given id, or null when unknown (the caller draws its default). */
+    styleFor(id) {
+      for (const s of this.styles) {
+        if (s.id === id) {
+          return s;
+        }
+      }
+      return null;
+    }
+  }
+
   // ---------------------------------------------------------------- cell geometry
   // Terminal cells are about twice as tall as they are wide. In "fit width"
   // mode every column fits the view; otherwise cells follow the font size.
@@ -886,7 +992,10 @@ const WIDE = [
       activeScreen: str(rec.active_screen),
       anchor: str(rec.anchor),
       historyRows: num(rec.history_rows),
-      scrollbackRows: num(rec.scrollback_rows)
+      scrollbackRows: num(rec.scrollback_rows),
+      // The history rows above the screen, only when fetched with max_scrollback_rows > 0:
+      // row 0..<scrollbackRows, oldest first. Mirrors decodeRenderGrid in CmuxProtocol.ets.
+      scrollbackSpans: decodeSpans(rec.scrollback_spans)
     };
   }
 
@@ -1803,6 +1912,10 @@ const WIDE = [
     spanWidth: spanWidth,
     ApplyResult: ApplyResult,
     GridModel: GridModel,
+    ScrollbackModel: ScrollbackModel,
+    HISTORY_FIRST_ROWS: HISTORY_FIRST_ROWS,
+    HISTORY_MAX_ROWS: HISTORY_MAX_ROWS,
+    nextHistoryRows: nextHistoryRows,
     FEED_KIND: FEED_KIND,
     decodeReplay: decodeReplay,
     decodeHostStatus: decodeHostStatus,

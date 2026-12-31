@@ -173,6 +173,10 @@
     { "name": "feed_conclusion_deny", "value": "Denied" },
     { "name": "feed_conclusion_revised", "value": "Sent back to revise" },
     { "name": "feed_conclusion_approved", "value": "Approved" },
-    { "name": "feed_conclusion_answered", "value": "Answered" }
+    { "name": "feed_conclusion_answered", "value": "Answered" },
+    { "name": "terminal_history", "value": "Scrollback" },
+    { "name": "terminal_history_loading", "value": "Loading history…" },
+    { "name": "terminal_history_end", "value": "No older history" },
+    { "name": "terminal_back_to_bottom", "value": "Back to bottom" }
   ]
 }

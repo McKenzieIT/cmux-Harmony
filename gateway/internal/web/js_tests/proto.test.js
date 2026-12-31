@@ -517,6 +517,63 @@ test('a settled feed row keeps what it was decided, and reads as its conclusion'
   assert.equal(P.conclusionOf(Object.assign({}, s1, { decisionMode: 'bypass' })), P.CONCLUSION.BYPASS);
 });
 
+test('looking back: history rows stack above the screen, oldest first, and the fetch depth doubles up to the cap', () => {
+  assert.equal(P.HISTORY_FIRST_ROWS, 500);
+  assert.equal(P.HISTORY_MAX_ROWS, 4000);
+  assert.equal(P.nextHistoryRows(0), 500);
+  assert.equal(P.nextHistoryRows(500), 1000);
+  assert.equal(P.nextHistoryRows(2000), 4000);
+  // At the cap there is nothing left to ask for.
+  assert.equal(P.nextHistoryRows(4000), 0);
+
+  // A history frame keeps scrollback_spans (a live poll's is empty).
+  const frame = P.decodeReplay({ render_grid: {
+    columns: 10, rows: 2, styles: [{ id: 1, foreground: '#ff0000' }],
+    row_spans: [{ row: 0, column: 0, style_id: 1, text: 'screen 0' }, { row: 1, column: 0, style_id: 1, text: 'screen 1' }],
+    scrollback_rows: 3,
+    scrollback_spans: [{ row: 0, column: 0, style_id: 1, text: 'old' }, { row: 2, column: 0, style_id: 1, text: 'newer' }, { row: 1, column: 0, style_id: 1, text: 'middle' }],
+    cursor: null, full: true
+  } });
+  assert.equal(frame.scrollbackRows, 3);
+  assert.equal(frame.scrollbackSpans.length, 3);
+
+  const m = new P.ScrollbackModel();
+  assert.equal(m.isEmpty, true);
+  // Only the grid that is on screen fits: same width, same screen height, a full frame.
+  assert.equal(m.fits(frame, 10, 2), true);
+  assert.equal(m.fits(frame, 20, 2), false);
+  assert.equal(m.fits(frame, 10, 3), false);
+  assert.equal(m.fits(Object.assign({}, frame, { full: false }), 10, 2), false);
+  m.attach(frame);
+  assert.equal(m.isEmpty, false);
+  assert.equal(m.rowCount, 5);
+  assert.equal(m.historyCount, 3);
+  assert.equal(m.columnCount, 10);
+  // History 0..<3 oldest first, in row order whatever order the spans came in.
+  assert.equal(m.rowAt(0).spans[0].text, 'old');
+  assert.equal(m.rowAt(1).spans[0].text, 'middle');
+  assert.equal(m.rowAt(2).spans[0].text, 'newer');
+  // The screen follows the history, in its own order.
+  assert.equal(m.rowAt(3).spans[0].text, 'screen 0');
+  assert.equal(m.rowAt(4).spans[0].text, 'screen 1');
+  assert.deepEqual(m.rowAt(5).spans, []);
+  assert.deepEqual(m.rowAt(-1).spans, []);
+  assert.equal(m.styleFor(1).foreground, '#ff0000');
+  assert.equal(m.styleFor(99), null);
+  // Spans outside their part have no place.
+  m.attach(Object.assign({}, frame, {
+    scrollbackSpans: [{ row: 0, column: 0, styleId: 1, text: 'h' }, { row: 5, column: 0, styleId: 1, text: 'lost' }],
+    rowSpans: [{ row: 0, column: 0, styleId: 1, text: 's0' }, { row: 3, column: 0, styleId: 1, text: 'lost too' }],
+    scrollbackRows: 2
+  }));
+  assert.equal(m.rowCount, 4);
+  assert.deepEqual(m.rowAt(1).spans, []);
+  assert.equal(m.rowAt(2).spans[0].text, 's0');
+  m.clear();
+  assert.equal(m.isEmpty, true);
+  assert.equal(m.rowCount, 0);
+});
+
 test('decodeGateway understands hello and upstream_state', () => {
   const hello = P.decodeGateway(JSON.parse(`{"type":"gateway","event":"hello","data":{"gateway_version":"t","protocol":1,
     "upstream":{"socket_path":"/tmp/cmux.sock","rpc_connected":false,"events_connected":false}}}`));

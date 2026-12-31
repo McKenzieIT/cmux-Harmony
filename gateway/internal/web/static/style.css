@@ -609,6 +609,37 @@ input {
   display: block;
 }
 
+/* Looking back through the history: the loading note and the way back sit over
+   the scrolling picture without taking room from it. */
+.term-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.term-note {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(128, 128, 128, 0.35);
+  color: #FFFFFF;
+  font-size: 12px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.term-bottom {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
 .term-overlay {
   position: sticky;
   top: 8px;

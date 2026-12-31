@@ -59,15 +59,20 @@
         <div class="term-toolbar">
           <button id="term-pick" class="btn small" aria-haspopup="menu" aria-label="终端">终端</button>
           <button id="alt-notice" class="icon-btn warn hidden" aria-label="解释全屏终端应用的尺寸">⚠</button>
+          <button id="term-history" class="btn small icon hidden" aria-label="回看历史">↑</button>
           <span class="spacer"></span>
           <label id="phone-switch" class="switch"><input id="phone-toggle" type="checkbox"><span>按手机宽度</span></label>
           <button id="font-minus" class="btn small icon" aria-label="减小字号">A−</button>
           <button id="font-plus" class="btn small icon" aria-label="增大字号">A+</button>
           <label class="switch"><input id="fit-toggle" type="checkbox" checked><span>适应宽度</span></label>
         </div>
-        <div id="term-scroll" class="term-scroll">
-          <canvas id="term-canvas"></canvas>
-          <div id="term-overlay" class="term-overlay">正在加载终端…</div>
+        <div class="term-area">
+          <div id="term-scroll" class="term-scroll">
+            <canvas id="term-canvas"></canvas>
+            <div id="term-overlay" class="term-overlay">正在加载终端…</div>
+          </div>
+          <span id="term-history-loading" class="term-note hidden">正在加载历史…</span>
+          <button id="term-bottom" class="btn primary term-bottom hidden">回到底部</button>
         </div>
         <div id="mac-surface" class="mac-surface hidden">
           <div id="mac-surface-kind" class="mac-kind"></div>

@@ -3,6 +3,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { Log } from '../common/Logger';
 import { PeriodicPoller } from '../core/Poller';
 import { ApplyResult, GridModel } from '../core/terminal/GridModel';
+import { HISTORY_MAX_ROWS, nextHistoryRows, ScrollbackModel } from '../core/terminal/ScrollbackModel';
 import { encodeKey, isModifier, KeyDef, KeyLayoutEntry, KeyModifier, keyName, ModifierState, resolveLayout, shownKeys } from '../core/terminal/KeyBar';
 import { PlacedCluster, layoutSpan } from '../core/terminal/Cluster';
 import { DEFAULT_FIT, DEFAULT_FONT } from '../core/terminal/DisplayStore';
@@ -93,6 +94,27 @@ export struct TerminalView {
   @Local keysOpen: boolean = false;
   /** The latest frame was the alternate screen: a full-screen app is running (Claude Code, codex…). */
   @Local onAltScreen: boolean = false;
+  /**
+   * Looking back through the history: the frozen picture of the rows above
+   * the screen and the screen itself, fetched with max_scrollback_rows. While
+   * it is shown the live polls are held, so the text under the finger does
+   * not move; it is let go when the user is back at the bottom. Never on the
+   * alternate screen, which has no scrollback (a scroll there is wheel input
+   * for the TUI, not history).
+   */
+  private history: ScrollbackModel = new ScrollbackModel();
+  /** How many history rows the current picture holds (the next fetch asks for more). */
+  private historyRows: number = 0;
+  /** Shown while a history fetch is in flight, and while the frozen picture is on screen. */
+  @Local historyLoading: boolean = false;
+  @Local inHistory: boolean = false;
+  /** Whether the picture's end (the live screen's last row) is in view; the way back shows when it is not. */
+  @Local historyAtEnd: boolean = true;
+  /** Scroll events right after the picture changed are the view settling, not the user: ignored until then. */
+  private historySettleUntil: number = 0;
+  /** Whether the view was on the top edge at the last scroll event, so reaching it is a transition. */
+  private historyAtTop: boolean = false;
+  private historyEndShown: boolean = false;
   /** The sticky modifiers (⌃ ⌥ ⌘ ⇧); armed and sticky states light their key. */
   private modifiers: ModifierState = new ModifierState();
   /** The armed modifier as the bar sees it: '' none, else 'id' armed, 'id*' sticky. */
@@ -234,6 +256,17 @@ export struct TerminalView {
       // The size arrives within a frame or two.
       return 150;
     }
+    if (!this.history.isEmpty) {
+      if (!this.loading) {
+        // Looking back through the history: the live polls wait, so the frozen
+        // picture stays still under the finger. A pending re-layout (font size,
+        // fit mode) drops the picture instead and fetches afresh below.
+        return 1000;
+      }
+      this.history.clear();
+      this.historyRows = 0;
+      this.inHistory = false;
+    }
     const started = Date.now();
     const res = await this.store.apiRef.replay(surfaceId, this.anchorScreen, this.viewportReport());
     if (!res.ok) {
@@ -325,10 +358,173 @@ export struct TerminalView {
     this.cellW = cw;
     this.cellH = ch;
     this.canvasW = cw * m.columns;
-    this.canvasH = ch * m.rows;
+    // While looking back, the canvas also holds the history rows above the screen.
+    this.canvasH = ch * (this.history.isEmpty ? m.rows : this.history.rowCount);
     this.draw();
     if (stick) {
       this.scrollToEnd();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Looking back through the history
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Fetches the rows above the screen and freezes them with the screen as the
+   * picture to show (anchor "screen" with max_scrollback_rows: a pure read,
+   * the Mac's own view is untouched). The first fetch reaches back a little,
+   * each further one twice as far, up to the cap; the picture takes the live
+   * grid's place with the screen where it was, so the rows under the finger
+   * do not jump. Reaching the top of the picture asks for the next fetch.
+   */
+  private async fetchHistory(): Promise<void> {
+    if (this.historyLoading || this.onAltScreen || this.model.isEmpty() || !this.store.ready) {
+      return;
+    }
+    if (Date.now() < this.historySettleUntil) {
+      // Right after the picture changed the view settles, possibly at the top
+      // edge (a grid shorter than the view): that is not the user reaching it.
+      return;
+    }
+    const rows = nextHistoryRows(this.historyRows);
+    if (rows === 0) {
+      // The cap was reached: say so once, then stay quiet until the picture is let go.
+      if (!this.historyEndShown) {
+        this.historyEndShown = true;
+        this.store.showToast(RES.string('terminal_history_end'));
+      }
+      return;
+    }
+    const surfaceId = this.surfaceId();
+    if (surfaceId === '') {
+      return;
+    }
+    this.historyLoading = true;
+    try {
+      // The same size report as the live polls, so in phone-width mode the
+      // history comes laid out at this screen's width too.
+      const res = await this.store.apiRef.replay(surfaceId, this.anchorScreen, this.viewportReport(), rows);
+      if (!res.ok) {
+        this.store.showToast(describeError(res));
+        return;
+      }
+      const grid = decodeReplay(res.result);
+      if (grid === null || !this.history.fits(grid, this.model.columns, this.model.rows)) {
+        // Not the terminal as it is on screen (it was re-laid out meanwhile): nothing to show.
+        return;
+      }
+      if (grid.scrollbackRows === 0) {
+        // The terminal has no history: do not ask again for this one.
+        this.historyRows = HISTORY_MAX_ROWS;
+        this.store.showToast(RES.string('terminal_history_end'));
+        return;
+      }
+      // Fewer rows than asked for means the whole history is in hand.
+      const complete = grid.scrollbackRows < rows;
+      const before = this.history.historyCount;
+      let keepAt = 0;
+      try {
+        keepAt = this.scroller.currentOffset().yOffset;
+      } catch (e) {
+        keepAt = 0;
+      }
+      this.history.attach(grid);
+      this.historyRows = complete ? HISTORY_MAX_ROWS : rows;
+      this.historyEndShown = false;
+      this.inHistory = true;
+      this.historyAtEnd = false;
+      this.canvasH = this.cellH * this.history.rowCount;
+      this.draw();
+      // The screen's first row was at `before` rows from the top of the picture
+      // and is now at historyCount: move the view by the difference so it stays put.
+      const grown = (this.history.historyCount - before) * this.cellH;
+      const target = keepAt + grown;
+      this.historySettleUntil = Date.now() + 1100;
+      // The canvas takes its new size only on a later frame (drawing the picture
+      // takes the UI thread first): scrolling before that is clamped to the old
+      // content, which would land the view on the oldest history instead of
+      // the screen. So keep scrolling until the view is where it should be.
+      this.scrollToOffsetSoon(target, 8);
+      setTimeout((): void => {
+        if (!this.history.isEmpty) {
+          this.historyAtEnd = this.showsEnd(this.viewH);
+        }
+      }, 1050);
+    } finally {
+      this.historyLoading = false;
+    }
+  }
+
+  /** Scrolls to an offset the canvas may not have room for yet, trying again until it does. */
+  private scrollToOffsetSoon(target: number, tries: number): void {
+    setTimeout((): void => {
+      try {
+        this.scroller.scrollTo({ xOffset: 0, yOffset: target });
+        const at = this.scroller.currentOffset().yOffset;
+        // The picture's end may be nearer than the target (a screen that was
+        // not at the bottom of a view taller than it): the view stops there.
+        const goal = Math.min(target, Math.max(0, this.canvasH - this.viewH));
+        if (Math.abs(at - goal) > 1 && tries > 0) {
+          this.scrollToOffsetSoon(target, tries - 1);
+        }
+      } catch (e) {
+        // The page is gone; nothing to scroll.
+      }
+    }, 80);
+  }
+
+  /** Lets the frozen picture go: the live grid is on screen again and catches up at once. */
+  private leaveHistory(): void {
+    if (this.history.isEmpty) {
+      return;
+    }
+    this.history.clear();
+    this.historyRows = 0;
+    this.historyEndShown = false;
+    this.inHistory = false;
+    this.historyAtEnd = true;
+    this.relayout();
+    this.scrollToEnd();
+    this.historySettleUntil = Date.now() + 400;
+    this.poller.kick();
+  }
+
+  /**
+   * What the scroll view reports while the picture is shown. Scrolling down
+   * back to the end of the screen lets the picture go, as on the official app;
+   * the rows that arrive with the picture and while it settles are not the user.
+   */
+  private onHistoryScroll(deltaY: number): void {
+    if (Date.now() < this.historySettleUntil) {
+      return;
+    }
+    let at = 0;
+    try {
+      at = this.scroller.currentOffset().yOffset;
+    } catch (e) {
+      return;
+    }
+    // The top edge of scrollable content (a grid shorter than the view has none):
+    // arriving there continues into the history, whether the screen's or the picture's.
+    // During the callback the offset is still the one before this frame moved
+    // (and the frame that lands on the edge is the last one reported), so judge
+    // where the frame lands: at the top edge, or about to hit it.
+    const landing = at + deltaY;
+    const atTop = (at <= 1 || landing <= 1) && this.canvasH > this.viewH + this.cellH;
+    if (atTop && !this.historyAtTop) {
+      this.historyAtTop = true;
+      this.fetchHistory();
+      return;
+    }
+    this.historyAtTop = atTop;
+    if (this.history.isEmpty) {
+      return;
+    }
+    const atEnd = this.showsEnd(this.viewH);
+    this.historyAtEnd = atEnd;
+    if (atEnd && deltaY > 0) {
+      this.leaveHistory();
     }
   }
 
@@ -400,6 +596,12 @@ export struct TerminalView {
   private draw(): void {
     const ctx = this.ctx;
     const m = this.model;
+    // While looking back, the rows come from the frozen picture (history above
+    // the screen, the screen below) instead of the live grid; colours and
+    // cursor still belong to the live model, which is the same terminal.
+    const h = this.history.isEmpty ? null : this.history;
+    const columns = h === null ? m.columns : h.columnCount;
+    const rowCount = h === null ? m.rows : h.rowCount;
     const cw = this.cellW;
     const ch = this.cellH;
     const bg = m.background ?? FALLBACK_BG;
@@ -409,7 +611,7 @@ export struct TerminalView {
     ctx.clearRect(0, 0, this.canvasW, this.canvasH);
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, this.canvasW, this.canvasH);
-    if (m.columns <= 0 || m.rows <= 0) {
+    if (columns <= 0 || rowCount <= 0) {
       return;
     }
     ctx.textBaseline = 'middle';
@@ -417,8 +619,8 @@ export struct TerminalView {
     ctx.globalAlpha = 1;
     this.currentFont = '';
 
-    for (let row = 0; row < m.rows; row++) {
-      const spans = m.spansForRow(row);
+    for (let row = 0; row < rowCount; row++) {
+      const spans = h === null ? m.spansForRow(row) : h.rowAt(row).spans;
       if (spans.length === 0) {
         continue;
       }
@@ -439,7 +641,7 @@ export struct TerminalView {
         const x0 = span.column * cw;
         const wSpan = (endCol - span.column) * cw;
 
-        const style = m.styleFor(span.styleId);
+        const style = h === null ? m.styleFor(span.styleId) : h.styleFor(span.styleId);
         let fg = style.foreground ?? fgDefault;
         let bgSpan = style.background ?? bg;
         if (style.inverse) {
@@ -481,9 +683,11 @@ export struct TerminalView {
 
     const cur = m.cursor;
     if (cur !== null && cur.visible) {
+      // In the picture the screen starts below the history rows.
+      const screenAt = h === null ? 0 : h.historyCount;
       ctx.fillStyle = fgDefault;
       ctx.globalAlpha = 0.45;
-      ctx.fillRect(cur.column * cw, cur.row * ch, cw, ch);
+      ctx.fillRect(cur.column * cw, (screenAt + cur.row) * ch, cw, ch);
       ctx.globalAlpha = 1;
     }
   }
@@ -506,6 +710,7 @@ export struct TerminalView {
       return;
     }
     this.draft = '';
+    this.leaveHistory();
     // A single character takes the armed modifier along, as a key would:
     // Alt+b is ESC b, ⌘a goes to the start of the line. Longer text is a
     // paste and spends the modifier untouched.
@@ -698,6 +903,8 @@ export struct TerminalView {
   }
 
   private async sendKey(seq: string): Promise<void> {
+    // Anything sent to the terminal brings the live screen back, so the result is seen.
+    this.leaveHistory();
     const ok = await this.store.sendKey(this.surfaceId(), seq);
     if (ok) {
       this.poller.kick();
@@ -1139,6 +1346,9 @@ export struct TerminalView {
     this.store.openedSurfaceId = surfaceId;
     this.store.rememberSurface(this.store.openedWorkspaceId, surfaceId);
     this.model = new GridModel();
+    this.history.clear();
+    this.historyRows = 0;
+    this.inHistory = false;
     this.onAltScreen = false;
     // The old terminal's layouts will never be asked for again.
     this.layoutCache.clear();
@@ -1334,6 +1544,22 @@ export struct TerminalView {
                   this.showAltNotice();
                 })
             }
+            if (!this.onAltScreen && !this.showingMacSurface() && !this.inHistory) {
+              // Looking back through the history is a read, so a read-only pairing has it too;
+              // the alternate screen has no scrollback.
+              Button('↑')
+                .fontSize(15)
+                .height(32)
+                .width(36)
+                .padding(0)
+                .fontColor($r('app.color.text_primary'))
+                .backgroundColor($r('app.color.background'))
+                .margin({ right: 8 })
+                .accessibilityText($r('app.string.terminal_history'))
+                .onClick(() => {
+                  this.fetchHistory();
+                })
+            }
             if (!this.store.readOnly) {
               // The whole label is the tap target; the switch itself lets taps through.
               Row({ space: 4 }) {
@@ -1427,6 +1653,16 @@ export struct TerminalView {
               .scrollable(ScrollDirection.FREE)
               .scrollBar(BarState.Auto)
               .padding({ left: EDGE_PAD, right: EDGE_PAD })
+              // Reaching the top of the screen continues into its history. A grid
+              // shorter than the view has no top to reach: the toolbar button is its way in.
+              .onReachStart((): void => {
+                if (this.canvasH > this.viewH + this.cellH) {
+                  this.fetchHistory();
+                }
+              })
+              .onDidScroll((_xOffset: number, yOffset: number) => {
+                this.onHistoryScroll(yOffset);
+              })
               .onAreaChange((oldValue: Area, newValue: Area) => {
                 const w = Number(newValue.width);
                 const h = Number(newValue.height);
@@ -1478,6 +1714,35 @@ export struct TerminalView {
                 .padding(8)
                 .maxLines(3)
           }
+          }
+          if (this.inHistory && !this.historyAtEnd) {
+            // Looking back: the way back to the live screen.
+            Column() {
+              Button($r('app.string.terminal_back_to_bottom'), { type: ButtonType.Capsule })
+                .height(34)
+                .fontSize(13)
+                .fontColor($r('app.color.on_accent'))
+                .backgroundColor($r('app.color.accent'))
+                .shadow({ radius: 8, color: $r('app.color.scrim'), offsetY: 2 })
+                .onClick(() => {
+                  this.leaveHistory();
+                })
+            }
+            .width('100%')
+            .height('100%')
+            .padding({ right: 16, bottom: 16 })
+            .justifyContent(FlexAlign.End)
+            .alignItems(HorizontalAlign.End)
+            // Only the button takes touches; the terminal behind it stays scrollable.
+            .hitTestBehavior(HitTestMode.Transparent)
+          }
+          if (this.historyLoading) {
+            Text($r('app.string.terminal_history_loading'))
+              .fontSize(12)
+              .fontColor($r('app.color.text_primary'))
+              .backgroundColor($r('app.color.surface'))
+              .borderRadius(6)
+              .padding(8)
           }
           if (this.fontHud) {
               // A centered readout while zooming, with a way back to the default.

@@ -147,7 +147,7 @@ function decodeCapture(outDir) {
     const a = protocol.decodeReplay(r.result);
     const b = P.decodeReplay(r.result);
     if (!a || !b) { say(false, 'replay ' + title + ': decoder returned null (ArkTS ' + !!a + ', web ' + !!b + ')'); continue; }
-    const G = ['columns', 'rows', 'full', 'styles', 'rowSpans', 'clearedRows', 'cursor', 'renderEpoch', 'renderRevision', 'stateSeq', 'foreground', 'background', 'activeScreen', 'historyRows', 'scrollbackRows'];
+    const G = ['columns', 'rows', 'full', 'styles', 'rowSpans', 'clearedRows', 'cursor', 'renderEpoch', 'renderRevision', 'stateSeq', 'foreground', 'background', 'activeScreen', 'historyRows', 'scrollbackRows', 'scrollbackSpans'];
     const equal = same(pick(a, G), pick(b, G));
     const overflow = a.rowSpans.filter((s) => s.column + spanWidth(s.text) > a.columns || s.row >= a.rows).length;
     const m = new GridModel();

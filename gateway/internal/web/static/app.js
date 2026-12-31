@@ -115,6 +115,9 @@
     openedOnMac: '已在 Mac 上打开',
     pasteKey: '粘贴',
     clipEmpty: '剪贴板没有文本',
+    historyLoading: '正在加载历史…',
+    historyEnd: '没有更早的历史了',
+    backToBottom: '回到底部',
     keysSettings: '键位设置',
     keysTitle: '键位栏',
     keysHint: '打开的键显示在终端上方的键位栏里；用箭头调整顺序。',
@@ -630,7 +633,22 @@
     loading: true,
     status: '',
     /** The latest frame was the alternate screen: a full-screen app is running (Claude Code, codex…). */
-    onAltScreen: false
+    onAltScreen: false,
+    // Looking back through the history: the frozen picture of the rows above
+    // the screen and the screen itself, fetched with max_scrollback_rows. While
+    // it is shown the live polls are held, so the text under the finger does not
+    // move; it is let go when the user is back at the bottom. Never on the
+    // alternate screen, which has no scrollback.
+    history: new P.ScrollbackModel(),
+    historyRows: 0,
+    historyLoading: false,
+    inHistory: false,
+    /** Whether the picture's end (the live screen's last row) is in view; the way back shows when it is not. */
+    historyAtEnd: true,
+    /** Scroll events right after the picture changed are the view settling, not the user: ignored until then. */
+    historySettleUntil: 0,
+    lastScrollTop: -1,
+    historyEndShown: false
   };
   term.poller = new P.PeriodicPoller(pollTerminal);
 
@@ -730,6 +748,15 @@
       term.loading = false;
       renderTerminalOverlay();
       return 1000;
+    }
+    if (!term.history.isEmpty) {
+      if (!term.loading) {
+        // Looking back through the history: the live polls wait, so the frozen
+        // picture stays still under the finger. A pending re-layout (font size,
+        // fit mode) drops the picture instead and fetches afresh below.
+        return 1000;
+      }
+      clearHistory();
     }
     const started = Date.now();
     const params = {
@@ -909,7 +936,8 @@
     term.cellH = ch;
     const dpr = window.devicePixelRatio || 1;
     const w = cw * model.columns;
-    const h = ch * model.rows;
+    // While looking back, the canvas also holds the history rows above the screen.
+    const h = ch * (term.history.isEmpty ? model.rows : term.history.rowCount);
     canvas.style.width = w + 'px';
     canvas.style.height = h + 'px';
     canvas.style.marginLeft = TERM_PAD_X + 'px';
@@ -923,14 +951,20 @@
   // squeezing wide glyphs into their cells, so alignment never depends on the font.
   function drawTerminal() {
     const model = term.model;
+    // While looking back, the rows come from the frozen picture (history above
+    // the screen, the screen below) instead of the live grid; colours and
+    // cursor still belong to the live model, which is the same terminal.
+    const h = term.history.isEmpty ? null : term.history;
+    const columns = h === null ? model.columns : h.columnCount;
+    const rowCount = h === null ? model.rows : h.rowCount;
     const cw = term.cellW;
     const ch = term.cellH;
     const dpr = window.devicePixelRatio || 1;
     // The backing store must match the CSS size times the current pixel ratio;
     // browsers can change the ratio (zoom, moving between screens), which
     // would otherwise stretch and clip the picture.
-    const wantW = Math.round(cw * Math.max(model.columns, 1) * dpr);
-    const wantH = Math.round(ch * Math.max(model.rows, 1) * dpr);
+    const wantW = Math.round(cw * Math.max(columns, 1) * dpr);
+    const wantH = Math.round(ch * Math.max(rowCount, 1) * dpr);
     if (canvas.width !== wantW || canvas.height !== wantH) {
       canvas.width = wantW;
       canvas.height = wantH;
@@ -940,14 +974,14 @@
     const fgDefault = model.foreground || FALLBACK_FG;
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    if (model.columns <= 0 || model.rows <= 0) {
+    if (columns <= 0 || rowCount <= 0) {
       return;
     }
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
     const px = fontPx();
-    for (let row = 0; row < model.rows; row++) {
-      const spans = model.spansForRow(row);
+    for (let row = 0; row < rowCount; row++) {
+      const spans = h === null ? model.spansForRow(row) : h.rowAt(row).spans;
       if (spans.length === 0) {
         continue;
       }
@@ -967,7 +1001,8 @@
         }
         const x0 = span.column * cw;
         const wSpan = (endCol - span.column) * cw;
-        const style = model.styleFor(span.styleId);
+        // A style the picture does not list falls back to the live model's default.
+        const style = h === null ? model.styleFor(span.styleId) : (h.styleFor(span.styleId) || model.styleFor(span.styleId));
         let fg = style.foreground || fgDefault;
         let bgSpan = style.background || bg;
         if (style.inverse) {
@@ -1006,11 +1041,161 @@
     }
     const cur = model.cursor;
     if (cur !== null && cur.visible) {
+      // In the picture the screen starts below the history rows.
+      const screenAt = h === null ? 0 : h.historyCount;
       ctx.fillStyle = fgDefault;
       ctx.globalAlpha = 0.45;
-      ctx.fillRect(cur.column * cw, cur.row * ch, cw, ch);
+      ctx.fillRect(cur.column * cw, (screenAt + cur.row) * ch, cw, ch);
       ctx.globalAlpha = 1;
     }
+  }
+
+  // ---------------------------------------------------------------- looking back
+  // The history above the screen, as the official app's local scrollback lets
+  // the user read back: a frame fetched with max_scrollback_rows becomes a
+  // frozen picture (history rows above, the screen below) that the live polls
+  // do not touch until the user is back at the bottom.
+
+  /** Whether the end of the picture (the live screen's last row) is in view. */
+  function showsEnd() {
+    const view = $('term-scroll');
+    return view.scrollHeight - view.scrollTop - view.clientHeight < term.cellH;
+  }
+
+  /**
+   * Fetches the rows above the screen and freezes them with the screen as the
+   * picture to show (anchor "screen" with max_scrollback_rows: a pure read, the
+   * Mac's own view is untouched). The first fetch reaches back a little, each
+   * further one twice as far, up to the cap; the picture takes the live grid's
+   * place with the screen where it was, so the rows under the finger do not
+   * jump. Reaching the top of the picture asks for the next fetch.
+   */
+  async function fetchHistory() {
+    if (term.historyLoading || term.onAltScreen || term.model.isEmpty() || !ready()) {
+      return;
+    }
+    const rows = P.nextHistoryRows(term.historyRows);
+    if (rows === 0) {
+      // The cap was reached: say so once, then stay quiet until the picture is let go.
+      if (!term.historyEndShown) {
+        term.historyEndShown = true;
+        toast(TEXT.historyEnd);
+      }
+      return;
+    }
+    const surfaceId = state.opened.surfaceId;
+    if (surfaceId === '') {
+      return;
+    }
+    term.historyLoading = true;
+    renderHistoryUI();
+    try {
+      const params = {
+        surface_id: surfaceId,
+        anchor: screenAnchor() ? 'screen' : 'viewport',
+        max_scrollback_rows: rows
+      };
+      // The same size report as the live polls, so in phone-width mode the
+      // history comes laid out at this screen's width too.
+      if (phoneWidthActive()) {
+        Object.assign(params, term.phoneGrid());
+      }
+      const res = await conn.request('mobile.terminal.replay', params);
+      if (!res.ok) {
+        toast(P.describeError(res));
+        return;
+      }
+      const grid = P.decodeReplay(res.result);
+      if (grid === null || !term.history.fits(grid, term.model.columns, term.model.rows)) {
+        // Not the terminal as it is on screen (it was re-laid out meanwhile): nothing to show.
+        return;
+      }
+      if (grid.scrollbackRows === 0) {
+        // The terminal has no history: do not ask again for this one.
+        term.historyRows = P.HISTORY_MAX_ROWS;
+        toast(TEXT.historyEnd);
+        return;
+      }
+      // Fewer rows than asked for means the whole history is in hand.
+      const complete = grid.scrollbackRows < rows;
+      const view = $('term-scroll');
+      const before = term.history.historyCount;
+      const keepAt = view.scrollTop;
+      term.history.attach(grid);
+      term.historyRows = complete ? P.HISTORY_MAX_ROWS : rows;
+      term.historyEndShown = false;
+      term.inHistory = true;
+      term.historyAtEnd = false;
+      relayoutTerminal();
+      // The screen's first row was at BEFORE rows from the top of the picture
+      // and is now at historyCount: move the view by the difference so it stays put.
+      const grown = (term.history.historyCount - before) * term.cellH;
+      term.historySettleUntil = Date.now() + 400;
+      view.scrollTop = keepAt + grown;
+      setTimeout(() => {
+        if (!term.history.isEmpty) {
+          term.historyAtEnd = showsEnd();
+          renderHistoryUI();
+        }
+      }, 450);
+    } finally {
+      term.historyLoading = false;
+      renderHistoryUI();
+    }
+  }
+
+  function clearHistory() {
+    term.history.clear();
+    term.historyRows = 0;
+    term.historyEndShown = false;
+    term.inHistory = false;
+    term.historyAtEnd = true;
+  }
+
+  /** Lets the frozen picture go: the live grid is on screen again and catches up at once. */
+  function leaveHistory() {
+    if (term.history.isEmpty) {
+      return;
+    }
+    clearHistory();
+    relayoutTerminal();
+    $('term-scroll').scrollTop = $('term-scroll').scrollHeight;
+    // The picture shrinking can land the view at the top (a grid shorter than
+    // the view): that is not the user reaching it, so nothing is fetched for a moment.
+    term.historySettleUntil = Date.now() + 400;
+    term.poller.kick();
+    renderHistoryUI();
+  }
+
+  /**
+   * What the scroll view reports while the picture is shown. Scrolling down
+   * back to the end of the screen lets the picture go, as on the official app;
+   * the rows that arrive with the picture and while it settles are not the user.
+   */
+  function onTermScroll() {
+    const view = $('term-scroll');
+    const down = view.scrollTop > term.lastScrollTop;
+    term.lastScrollTop = view.scrollTop;
+    if (term.history.isEmpty || Date.now() < term.historySettleUntil) {
+      return;
+    }
+    const atEnd = showsEnd();
+    term.historyAtEnd = atEnd;
+    if (atEnd && down) {
+      leaveHistory();
+    } else {
+      renderHistoryUI();
+    }
+  }
+
+  /** The history entry, the way back and the loading note follow the state. */
+  function renderHistoryUI() {
+    const live = state.screen === 'terminal' && state.opened.macSurfaceId === '';
+    // Looking back is a read, so a read-only pairing has it too; the alternate
+    // screen has no scrollback, and in the picture the way back replaces the entry.
+    $('term-history').classList.toggle('hidden', !live || term.onAltScreen || term.inHistory || term.model.isEmpty());
+    $('term-bottom').classList.toggle('hidden', !live || !term.inHistory || term.historyAtEnd);
+    $('term-history-loading').classList.toggle('hidden', !term.historyLoading);
   }
 
   function renderTerminalOverlay() {
@@ -1028,6 +1213,7 @@
 
   function resetTerminal() {
     term.model = new P.GridModel();
+    clearHistory();
     term.unchanged = 0;
     term.loading = true;
     term.status = '';
@@ -1045,6 +1231,7 @@
   function renderAltNotice(on) {
     term.onAltScreen = on;
     $('alt-notice').classList.toggle('hidden', !on || state.altNoticeDismissed);
+    renderHistoryUI();
   }
 
   function stepFont(delta) {
@@ -1131,6 +1318,7 @@
     $('term-readonly').classList.toggle('hidden', !ro || showingSurface);
     $('phone-switch').classList.toggle('hidden', ro);
     $('ws-new').classList.toggle('hidden', ro);
+    renderHistoryUI();
   }
 
   function renderBanner() {
@@ -1377,6 +1565,7 @@
     state.opened.surfaceId = surfaceId;
     resetTerminal();
     term.poller.kick();
+    renderHistoryUI();
   }
 
   /** New Terminal: a split of the workspace's focused terminal; the phone opens the new one, the Mac keeps its selection. */
@@ -1777,6 +1966,7 @@
     }
     resetTerminal();
     showScreen('terminal');
+    renderHistoryUI();
   }
 
   function openTerminalFor(item) {
@@ -1806,6 +1996,8 @@
       return;
     }
     input.value = '';
+    // Anything sent to the terminal brings the live screen back, so the result is seen.
+    leaveHistory();
     // A single character takes the armed modifier along, as a key would:
     // Alt+b is ESC b, ⌘a goes to the start of the line. Longer text is a
     // paste and spends the modifier untouched.
@@ -1902,6 +2094,7 @@
     if (state.opened.surfaceId === '') {
       return;
     }
+    leaveHistory();
     const res = await conn.request('mobile.terminal.input', {
       surface_id: state.opened.surfaceId,
       text: seq
@@ -2509,6 +2702,19 @@
         toast('这个 cmux 不支持按手机宽度显示，需要 0.65 或更新版本');
       }
     });
+    // Reaching the top of the screen continues into its history; scrolling tells whether the user is back at the end.
+    $('term-scroll').addEventListener('scroll', () => {
+      const view = $('term-scroll');
+      // The top of scrollable content (a grid shorter than the view has no top to reach),
+      // reached by the user rather than by the picture settling.
+      const scrollable = view.scrollHeight > view.clientHeight + term.cellH;
+      if (scrollable && view.scrollTop <= 0 && !term.historyLoading && Date.now() >= term.historySettleUntil && state.screen === 'terminal') {
+        fetchHistory();
+      }
+      onTermScroll();
+    });
+    $('term-history').addEventListener('click', () => fetchHistory());
+    $('term-bottom').addEventListener('click', () => leaveHistory());
     $('term-pick').addEventListener('click', openTermSheet);
     $('term-sheet-cancel').addEventListener('click', closeTermSheet);
     $('term-sheet').addEventListener('click', (ev) => {

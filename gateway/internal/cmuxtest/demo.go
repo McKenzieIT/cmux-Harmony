@@ -71,6 +71,10 @@ type demoTerminal struct {
 	// altScreen is the grid's active_screen: "alternate" while a full-screen
 	// app (Claude Code, codex…) owns the terminal, which the clients flag.
 	altScreen bool
+	// scrollback is how many history rows the terminal has above its screen.
+	// A replay that asks for max_scrollback_rows gets the newest of them, as the
+	// real cmux does; the alternate screen has none.
+	scrollback int
 }
 
 // size is the terminal's grid when no client report is in effect.
@@ -210,20 +214,23 @@ func NewDemo() *Demo {
 	// anchor, a pinned ungrouped workspace, then the unpinned groups and rows
 	// interleaved (11 workspaces, 3 groups with members and an empty one).
 	anchorWorkTerm := &demoTerminal{surfaceID: "surf-anchor-work", title: "zsh", heading: "工作", body: zshBody(), workspaceID: "ws-anchor-work"}
-	apiTerm := &demoTerminal{surfaceID: "surf-api", title: "zsh", heading: "api-server", body: zshBody(), workspaceID: "ws-api", ticking: true}
+	apiTerm := &demoTerminal{surfaceID: "surf-api", title: "zsh", heading: "api-server", body: zshBody(), workspaceID: "ws-api", ticking: true, scrollback: 1200}
 	docsTerm := &demoTerminal{surfaceID: "surf-docs", title: "zsh", heading: "docs-site", body: docsBody(), choice: docsChoice(), workspaceID: "ws-docs", ticking: true}
-	dbTerm := &demoTerminal{surfaceID: "surf-db", title: "psql", heading: "迁移", body: dbBody(), workspaceID: "ws-db", ticking: true}
+	dbTerm := &demoTerminal{surfaceID: "surf-db", title: "psql", heading: "迁移", body: dbBody(), workspaceID: "ws-db", ticking: true, scrollback: 300}
 	shTerm := &demoTerminal{surfaceID: "surf-db-sh", title: "zsh", heading: "数据迁移", body: zshBody(), workspaceID: "ws-db", ticking: true}
 	// A wide, CJK-heavy agent transcript at the largest size seen on a real Mac.
 	wideTerm := &demoTerminal{surfaceID: "surf-wide", title: "claude", heading: "网关重构", body: wideBody(), workspaceID: "ws-wide", columns: 153, rows: 52, ticking: true, altScreen: true}
 	// A quiet terminal whose surface comes and goes: no clock line, so an idle
 	// screen really is idle, and for 5 s of every 30 it has nothing to show.
 	waitTerm := &demoTerminal{surfaceID: "surf-wait", title: "zsh", heading: "等待恢复", body: zshBody(), workspaceID: "ws-wait", ready: sometimesNotReady(30*time.Second, 5*time.Second)}
-	scratchTerm := &demoTerminal{surfaceID: "surf-scratch", title: "zsh", heading: "scratch", body: zshBody(), workspaceID: "ws-scratch"}
+	// scratchTerm has just been opened: nothing to look back through.
+	scratchTerm := &demoTerminal{surfaceID: "surf-scratch", title: "zsh", heading: "scratch", body: zshBody(), workspaceID: "ws-scratch", scrollback: 0}
 	harmonyTerm := &demoTerminal{surfaceID: "surf-harmony", title: "claude", heading: "cmux-Harmony", body: zshBody(), workspaceID: "ws-harmony", altScreen: true}
 	harmonyWebTerm := &demoTerminal{surfaceID: "surf-harmony-web", title: "zsh", heading: "cmux-Harmony-web", body: docsBody(), workspaceID: "ws-harmony-web"}
 	labTerm := &demoTerminal{surfaceID: "surf-lab", title: "zsh", heading: "实验", body: zshBody(), workspaceID: "ws-lab"}
-	playTerm := &demoTerminal{surfaceID: "surf-play", title: "zsh", heading: "playground", body: zshBody(), workspaceID: "ws-play", ticking: true}
+	// playground is a tall primary-screen terminal (100×48) with a long history: on a
+	// phone it scrolls, so reaching its top continues into the history.
+	playTerm := &demoTerminal{surfaceID: "surf-play", title: "zsh", heading: "playground", body: zshBody(), workspaceID: "ws-play", ticking: true, scrollback: 9000, columns: 100, rows: 48}
 	for _, t := range []*demoTerminal{anchorWorkTerm, apiTerm, docsTerm, dbTerm, shTerm, wideTerm, waitTerm, scratchTerm, harmonyTerm, harmonyWebTerm, labTerm, playTerm} {
 		d.terminals[t.surfaceID] = t
 	}
@@ -1169,6 +1176,9 @@ type viewport struct {
 	ClientID string `json:"client_id"`
 	Columns  int    `json:"viewport_columns"`
 	Rows     int    `json:"viewport_rows"`
+	// MaxScrollbackRows is how many history rows above the screen a replay asks
+	// for; the live polls send 0, a "look back" fetch a positive number.
+	MaxScrollbackRows int `json:"max_scrollback_rows"`
 }
 
 // clamp applies cmux's limits on reported sizes (20-300 columns, 5-120 rows).
@@ -1246,6 +1256,45 @@ func (t *demoTerminal) grid(now time.Time, cols, rows int) []any {
 	return spans
 }
 
+// scrollbackSpans is the newest n history rows above the screen, oldest first.
+// A row is drawn from its number in the terminal's history alone, so a deeper
+// fetch returns the same rows with older ones above them: the picture a client
+// froze stays where the user left it when it reaches further back.
+func (t *demoTerminal) scrollbackSpans(n, cols int) []any {
+	spans := make([]any, 0, n)
+	for i := 0; i < n; i++ {
+		k := t.scrollback - n + i
+		var line demoLine
+		switch k % 6 {
+		case 0:
+			line = demoLine{{fmt.Sprintf("mcken@studio %s %% ", t.heading), 1}, {fmt.Sprintf("npm run check --step %d", k/6+1), 0}}
+		case 1:
+			line = demoLine{{"  " + strings.Repeat("·", 4+k%24), 2}}
+		case 2:
+			line = demoLine{{"  ✔ ", 1}, {fmt.Sprintf("step %d passed", k/6+1), 0}, {fmt.Sprintf("   (%d)", k), 2}}
+		case 3:
+			line = demoLine{{"  ⚠ ", 3}, {fmt.Sprintf("lint: unused variable in module %d", k%17), 0}}
+		case 4:
+			line = demoLine{{"", 0}}
+		default:
+			line = demoLine{{"  → ", 7}, {fmt.Sprintf("~/work/%s/src/module%02d.go", t.heading, k%9), 7}}
+		}
+		col := 0
+		for _, sp := range line {
+			if sp.text == "" || col >= cols {
+				continue
+			}
+			width := demoWidth(sp.text)
+			if col+width > cols {
+				sp.text = demoTruncate(sp.text, cols-col)
+			}
+			spans = append(spans, map[string]any{"row": i, "column": col, "style_id": sp.style, "text": sp.text})
+			col += width
+		}
+	}
+	return spans
+}
+
 // reportTTL is how long a size report stays in effect after the client stops
 // refreshing it, matching the real cmux.
 const reportTTL = 5 * time.Second
@@ -1286,7 +1335,14 @@ func (d *Demo) replay(req Request, reply ReplyFunc) {
 	if t.altScreen {
 		activeScreen = "alternate"
 	}
-	// The demo keeps no scrollback, whatever max_scrollback_rows asked for.
+	// anchor "screen" with max_scrollback_rows: the newest N history rows above
+	// the screen, oldest first, indexed 0..<scrollback_rows> as in the real
+	// scrollback_spans (MobileTerminalRenderGrid); a live poll asks for 0 and
+	// gets none. The alternate screen has no scrollback.
+	n := 0
+	if p.MaxScrollbackRows > 0 && !t.altScreen {
+		n = min(p.MaxScrollbackRows, t.scrollback)
+	}
 	grid := map[string]any{
 		"format": "cmux.render-grid.v1", "surface_id": t.surfaceID, "state_seq": 0,
 		"render_epoch": "demo-epoch", "render_revision": revision, "columns": cols, "rows": rows,
@@ -1296,7 +1352,7 @@ func (d *Demo) replay(req Request, reply ReplyFunc) {
 		"styles":    demoStyleTable(),
 		"row_spans": spans, "active_screen": activeScreen,
 		"terminal_foreground": "#D4D4D4", "terminal_background": "#1E1E1E",
-		"scrollback_rows": 0, "scrollback_spans": []any{}, "anchor": "screen", "scrolled_rows": 0, "history_rows": 0,
+		"scrollback_rows": n, "scrollback_spans": t.scrollbackSpans(n, cols), "anchor": "screen", "scrolled_rows": 0, "history_rows": t.scrollback,
 	}
 	result := map[string]any{
 		"surface_id": t.surfaceID, "workspace_id": t.workspaceID, "render_grid": grid, "seq": 0, "columns": cols, "rows": rows,

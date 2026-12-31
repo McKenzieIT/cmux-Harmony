@@ -66,7 +66,7 @@
 
 返回 `surface_id`、`workspace_id`、`render_grid`、`columns`、`rows`、`seq`（实测 0）、`host_elapsed_ms`（Mac 侧抓取耗时），另有兜底的 `data_b64`（原始字节尾部）和 `snapshot_data_b64`；带 `client_id` 时才有 `size_state` 和 `self_participant_id`。可重试的错误：`viewport_transition`（终端正在改变大小）。**`ok: true` 但没有 `render_grid`**（实测）：终端暂时没有活动 surface（`is_ready: false`，例如工作区正在恢复），客户端应显示"未就绪"并稍后再试，而不是当作错误。
 
-**实测的代价（2026-12-29，真实 Mac）**：不带 `max_scrollback_rows` 时 cmux 把整个回滚缓冲都放进 `scrollback_spans`（上限 4000 行，实测一个终端 1.5 MB、Mac 主线程同步抓取 144 ms、往返 474 ms）；带 `max_scrollback_rows: 0` 只返回屏幕内容（同一终端 29 KB、6 ms、往返 23 ms），小 52 倍。客户端不绘制回滚历史，所以每次轮询都带 0。以后做"回看历史"时按需再发一次 `mobile.terminal.replay`，带 `anchor: "screen"` + `max_scrollback_rows: N`：返回屏幕上方最新的 N 行，纯只读、不动 Mac（v0.65.2.2 源码注释写明这条路径就是给手机的本地回看用的；按手机宽度重排时历史行也跟着重排）。**不要用 `mobile.terminal.scroll` 取历史**：它会让 Mac 上的真实视口滚动（`ghostty_surface_mouse_scroll`），Mac 用户看得见，只读配对下也会被拦；它应答里附带的 `render_grid` 预取上限 600 行，与 replay 无关。
+**实测的代价（2026-12-29，真实 Mac）**：不带 `max_scrollback_rows` 时 cmux 把整个回滚缓冲都放进 `scrollback_spans`（上限 4000 行，实测一个终端 1.5 MB、Mac 主线程同步抓取 144 ms、往返 474 ms）；带 `max_scrollback_rows: 0` 只返回屏幕内容（同一终端 29 KB、6 ms、往返 23 ms），小 52 倍。实时轮询不绘制回滚历史，所以每次轮询都带 0。「回看历史」按需再发一次 `mobile.terminal.replay`，带 `anchor: "screen"` + `max_scrollback_rows: N`：返回屏幕上方最新的 N 行，纯只读、不动 Mac（v0.65.2.2 源码注释写明这条路径就是给手机的本地回看用的；按手机宽度重排时历史行也跟着重排）。客户端第一次拉 500 行，到顶再翻倍到 1000、2000、4000（`HISTORY_MAX_ROWS`，照官方 iOS 版的默认深度 `screenAnchorScrollbackRowBudget`），拉回的帧连同屏幕冻结成一幅画面、实时轮询暂停，回到底部再恢复。**`scrollback_spans` 的行号是 `0..<scrollback_rows`、旧→新**，排在 `row_spans`（屏幕自己的行号）上方（v0.65.2.2 `MobileTerminalRenderGrid.swift` 的字段注释）；alternate 屏幕没有 scrollback。**不要用 `mobile.terminal.scroll` 取历史**：它会让 Mac 上的真实视口滚动（`ghostty_surface_mouse_scroll`），Mac 用户看得见，只读配对下也会被拦；它应答里附带的 `render_grid` 预取上限 600 行，与 replay 无关。
 
 `render_grid`（格式 `cmux.render-grid.v1`，实测字段；`scrollback_spans` 仅在不限行数时出现）：
 
@@ -193,4 +193,4 @@ CMUX_HARMONY_HOST=<mac> CMUX_HARMONY_PORT=9477 CMUX_HARMONY_TOKEN=<令牌> \
 node tools/run-native-tests.js --capture /tmp/capture.json            # 原生 ArkTS 解码器过同一批帧
 ```
 
-探针只发白名单里的只读方法（`send()` 里硬编码），把每个应答过一遍网页版的真实解码器，检查字段类型、span 是否越界、时间戳单位、能力字符串等，并报告回滚限额带来的差别。`--scrollback 600` 另外抓一帧"屏幕上方最新 600 行"的回看（`anchor: "screen"` + `max_scrollback_rows: 600`，纯只读），整帧作为一条 replay 存进 capture，两端解码器因此也过一遍真实的 `scrollback_spans`——连接测试时顺手抓一帧，给以后的「回看历史」留真实形状。capture 含真实终端文本，不要提交进仓库。cmux 更新后重跑这两条命令，就能知道线缆形状有没有变。
+探针只发白名单里的只读方法（`send()` 里硬编码），把每个应答过一遍网页版的真实解码器，检查字段类型、span 是否越界、时间戳单位、能力字符串等，并报告回滚限额带来的差别。`--scrollback 600` 另外抓一帧"屏幕上方最新 600 行"的回看（`anchor: "screen"` + `max_scrollback_rows: 600`，纯只读），整帧作为一条 replay 存进 capture，两端解码器因此也过一遍真实的 `scrollback_spans`——这正是「回看历史」拉的那种帧，连接测试时顺手抓一帧就能核对它的行号与代价。capture 含真实终端文本，不要提交进仓库。cmux 更新后重跑这两条命令，就能知道线缆形状有没有变。

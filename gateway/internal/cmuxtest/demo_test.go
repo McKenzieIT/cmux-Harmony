@@ -189,6 +189,72 @@ func replayGrid(t *testing.T, replay Handler, surface string, report map[string]
 
 var phoneReport = map[string]any{"client_id": "web-demo", "viewport_columns": 60, "viewport_rows": 30}
 
+// TestDemoScrollback: a replay that asks for max_scrollback_rows gets the newest
+// history rows above the screen, oldest first and indexed 0..<scrollback_rows>
+// as the real scrollback_spans are, and history_rows says how deep the history
+// runs. A live poll (0) gets none; the alternate screen never has any; a
+// deeper fetch returns the same rows with older ones above them, so a client's
+// frozen picture stays put when it reaches further back.
+func TestDemoScrollback(t *testing.T) {
+	d := NewDemo()
+	defer d.Close()
+	replay := d.handlers["mobile.terminal.replay"]
+	// history maps each history row that has text to that text; rows without
+	// spans (blank lines) are simply absent, as in a real grid.
+	history := func(grid map[string]any) map[int]string {
+		spans, _ := grid["scrollback_spans"].([]any)
+		out := make(map[int]string, len(spans))
+		for _, sp := range spans {
+			m := sp.(map[string]any)
+			out[m["row"].(int)] += m["text"].(string)
+		}
+		return out
+	}
+	live := replayGrid(t, replay, "surf-api", nil)
+	if live["scrollback_rows"] != 0 || len(live["scrollback_spans"].([]any)) != 0 {
+		t.Fatalf("a live poll carries no history, got %v rows", live["scrollback_rows"])
+	}
+	if live["history_rows"] != 1200 {
+		t.Fatalf("history_rows is the terminal's whole history, got %v", live["history_rows"])
+	}
+	five := replayGrid(t, replay, "surf-api", map[string]any{"max_scrollback_rows": 500})
+	if five["scrollback_rows"] != 500 || five["rows"] != live["rows"] || five["columns"] != live["columns"] {
+		t.Fatalf("500 history rows on the same screen, got %v rows of %vx%v", five["scrollback_rows"], five["columns"], five["rows"])
+	}
+	// The screen itself is still the live one; only the history is added.
+	if len(five["row_spans"].([]any)) != len(live["row_spans"].([]any)) {
+		t.Fatal("the screen's spans change with a history fetch")
+	}
+	deepest := replayGrid(t, replay, "surf-api", map[string]any{"max_scrollback_rows": 20000})
+	if deepest["scrollback_rows"] != 1200 {
+		t.Fatalf("a fetch deeper than the history gets all of it, got %v", deepest["scrollback_rows"])
+	}
+	// The newest rows of a deeper fetch are the rows of the shallower one, shifted up.
+	fiveRows, deepRows := history(five), history(deepest)
+	if len(fiveRows) == 0 || len(deepRows) <= len(fiveRows) {
+		t.Fatalf("history rows with text: %d in the shallow fetch, %d in the deep one", len(fiveRows), len(deepRows))
+	}
+	for row, text := range fiveRows {
+		if deepRows[700+row] != text {
+			t.Fatalf("row %d (%q): the deep fetch has %q at %d: the history is not a stable suffix", row, text, deepRows[700+row], 700+row)
+		}
+	}
+	// Every span stays inside its row's index range and the grid's width.
+	for _, sp := range deepest["scrollback_spans"].([]any) {
+		m := sp.(map[string]any)
+		if m["row"].(int) < 0 || m["row"].(int) >= 1200 {
+			t.Fatalf("history span outside 0..<scrollback_rows: %v", m)
+		}
+	}
+	// A terminal without history answers an empty history; the alternate screen never has one.
+	if g := replayGrid(t, replay, "surf-scratch", map[string]any{"max_scrollback_rows": 500}); g["scrollback_rows"] != 0 || g["history_rows"] != 0 {
+		t.Fatalf("a fresh terminal has no history, got %v", g["scrollback_rows"])
+	}
+	if g := replayGrid(t, replay, "surf-wide", map[string]any{"max_scrollback_rows": 500}); g["scrollback_rows"] != 0 || g["active_screen"] != "alternate" {
+		t.Fatalf("the alternate screen has no scrollback, got %v", g["scrollback_rows"])
+	}
+}
+
 // TestDemoSharedSizing checks the demo's take on cmux's shared sizing: a size
 // report re-lays the terminal out at the reported size, out-of-range reports
 // are clamped, and the layout springs back once reports stop.

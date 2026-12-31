@@ -173,6 +173,10 @@
     { "name": "feed_conclusion_deny", "value": "已拒绝" },
     { "name": "feed_conclusion_revised", "value": "已退回修改" },
     { "name": "feed_conclusion_approved", "value": "已批准" },
-    { "name": "feed_conclusion_answered", "value": "已回答" }
+    { "name": "feed_conclusion_answered", "value": "已回答" },
+    { "name": "terminal_history", "value": "回看历史" },
+    { "name": "terminal_history_loading", "value": "正在加载历史…" },
+    { "name": "terminal_history_end", "value": "没有更早的历史了" },
+    { "name": "terminal_back_to_bottom", "value": "回到底部" }
   ]
 }
