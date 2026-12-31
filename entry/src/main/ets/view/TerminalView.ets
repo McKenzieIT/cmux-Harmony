@@ -362,6 +362,10 @@ export struct TerminalView {
     // While looking back, the canvas also holds the history rows above the screen.
     this.canvasH = ch * (this.history.isEmpty ? m.rows : this.history.rowCount);
     this.draw();
+    // The canvas taking its size lands the view at the top for a moment (the page
+    // opening, a switch to a taller terminal, a zoom): that is not the user
+    // reaching it, so nothing is fetched for a moment.
+    this.historySettleUntil = Date.now() + 400;
     if (stick) {
       this.scrollToEnd();
     }
