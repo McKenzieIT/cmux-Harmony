@@ -27,6 +27,7 @@
       <button id="nav-refresh" class="icon-btn hidden" aria-label="刷新">⟳</button>
       <button id="nav-ro" class="chip-btn ro hidden" aria-label="切换只读">只读</button>
       <button id="nav-feed" class="chip-btn hidden">审批<span id="feed-badge" class="badge hidden">0</span></button>
+      <button id="nav-notifications" class="chip-btn hidden">通知<span id="notification-badge" class="badge hidden">0</span></button>
     </header>
     <div id="banner" class="banner hidden"></div>
 
@@ -83,6 +84,22 @@
             <button id="mac-open" class="btn primary">在 Mac 上打开</button>
           </div>
         </div>
+        <!-- A todo surface renders as the checklist it is; everything stays in sync with the Mac. -->
+        <div id="todo-surface" class="todo-surface hidden">
+          <div class="todo-head">
+            <div id="todo-status" class="chip-btn" role="button" aria-haspopup="menu"><span id="todo-status-label"></span> ▾</div>
+            <span id="todo-progress" class="todo-progress"></span>
+          </div>
+          <div id="todo-items" class="todo-items"></div>
+          <div id="todo-empty" class="empty hidden">还没有条目。在这里加的条目会和 Mac 保持同步。</div>
+          <div id="todo-addrow" class="inputrow">
+            <input id="todo-input" class="input" type="text" maxlength="500" autocomplete="off" autocapitalize="off" placeholder="新的待办条目" enterkeyhint="done">
+            <button id="todo-add" class="btn primary">添加</button>
+          </div>
+          <div class="mac-btns">
+            <button id="todo-open" class="btn primary">在 Mac 上打开</button>
+          </div>
+        </div>
         <div id="term-readonly" class="readonly-note hidden">只读：输入已关闭</div>
         <div id="term-inputs">
           <div id="keybar" class="keybar"></div>
@@ -112,6 +129,17 @@
         </div>
         <div id="feed-empty" class="empty hidden">没有待处理的请求</div>
         <div id="feed-list" class="feed-list"></div>
+      </section>
+
+      <section id="screen-notifications" class="screen hidden">
+        <div class="feed-filter">
+          <span class="feed-hint">Mac 侧栏的通知都汇集在这里</span>
+          <button id="notif-clear-read" class="chip-btn">清除已读</button>
+          <button id="notif-mark-all" class="chip-btn">全部已读</button>
+          <button id="notif-unread" class="chip-btn" aria-pressed="false">未读</button>
+        </div>
+        <div id="notif-empty" class="empty hidden">没有通知</div>
+        <div id="notif-list" class="feed-list"></div>
       </section>
     </main>
   </div>
@@ -164,6 +192,14 @@
         <button id="ws-dialog-cancel" class="btn">取消</button>
         <button id="ws-dialog-ok" class="btn primary">确定</button>
       </div>
+    </div>
+  </div>
+  <!-- The todo status lane: the workspace's own lanes plus Automatic. -->
+  <div id="todo-status-sheet" class="overlay hidden">
+    <div class="sheet" role="menu">
+      <div class="sheet-title">状态</div>
+      <div id="todo-status-list"></div>
+      <button id="todo-status-cancel" class="btn sheet-btn">取消</button>
     </div>
   </div>
   <div id="term-sheet" class="overlay hidden">

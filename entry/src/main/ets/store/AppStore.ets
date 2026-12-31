@@ -12,11 +12,13 @@ import {
   CmuxEvent,
   decodeFeedList,
   decodeHostStatus,
+  decodeNotificationList,
   decodeSplitSurface,
   decodeSurfaceText,
   decodeWorkspaceList,
   FeedItem,
   HostStatus,
+  NotificationItem,
   primaryTerminal,
   Workspace,
   WorkspaceGroup
@@ -97,6 +99,9 @@ export class AppStore {
   @Trace timelineLoaded: boolean = false;
   /** cmux predates the feed (feed.list is method_not_found): the page says so instead of "nothing pending". */
   @Trace feedUnavailable: boolean = false;
+  /** Mac 侧栏的通知（notification.list）。页面开着时快轮询，其余时间慢轮询只为角标。 */
+  @Trace notifications: NotificationItem[] = [];
+  @Trace notificationsLoaded: boolean = false;
   @Trace lastError: string = '';
   @Trace toast: string = '';
   @Trace inForeground: boolean = true;
@@ -131,8 +136,13 @@ export class AppStore {
   private workspacePoller: PeriodicPoller;
   private feedPoller: PeriodicPoller;
   private timelinePoller: PeriodicPoller;
+  /** The notifications page's fast poll and, on every other screen, the badge's slow one. */
+  private notificationPoller: PeriodicPoller;
+  private notifBadgePoller: PeriodicPoller;
   /** Whether the approvals page is on screen and wants the timeline kept fresh. */
   private timelineWanted: boolean = false;
+  /** Whether the notifications page is on screen (fast poll) or the badge is (slow poll). */
+  private notificationsWanted: boolean = false;
   private toastTimer: number = -1;
   private context: common.Context | null = null;
   /** Shown once per session: a terminal too wide to fit starts at a fixed size. */
@@ -164,6 +174,8 @@ export class AppStore {
     this.workspacePoller = new PeriodicPoller((): Promise<number> => this.pollWorkspaces());
     this.feedPoller = new PeriodicPoller((): Promise<number> => this.pollFeed());
     this.timelinePoller = new PeriodicPoller((): Promise<number> => this.refreshTimeline().then((): number => TIMELINE_POLL_MS));
+    this.notificationPoller = new PeriodicPoller((): Promise<number> => this.refreshNotifications().then((): number => FEED_POLL_MS));
+    this.notifBadgePoller = new PeriodicPoller((): Promise<number> => this.refreshNotifications().then((): number => 5000));
   }
 
   get connection(): CmuxConnection {
@@ -519,6 +531,108 @@ export class AppStore {
     this.timelinePoller.stop();
   }
 
+  /** notification.list 的行；角标也来自它（页面开着快、关着慢，见 showNotifications）。 */
+  async refreshNotifications(): Promise<void> {
+    if (!this.conn.isConnected) {
+      return;
+    }
+    const res = await this.api.notificationList();
+    if (res.ok && res.result !== null) {
+      this.notifications = decodeNotificationList(res.result);
+      this.notificationsLoaded = true;
+    } else if (!res.ok && res.error !== null) {
+      this.lastError = describeError(res);
+    }
+  }
+
+  /** 通知页出现（或消失）：快轮询接替慢角标轮询，回来时再换回去。 */
+  showNotifications(): void {
+    this.notificationsWanted = true;
+    this.notifBadgePoller.stop();
+    this.notificationPoller.start(FEED_POLL_MS);
+    this.notificationPoller.kick();
+  }
+
+  hideNotifications(): void {
+    this.notificationsWanted = false;
+    this.notificationPoller.stop();
+    if (this.conn.isConnected) {
+      this.notifBadgePoller.start(5000);
+      this.notifBadgePoller.kick();
+    }
+  }
+
+  /** How many notifications wait to be read; the header badge. */
+  unreadNotificationCount(): number {
+    let n = 0;
+    for (const item of this.notifications) {
+      if (!item.isRead) {
+        n++;
+      }
+    }
+    return n;
+  }
+
+  notificationMarkRead(id: string): Promise<boolean> {
+    return this.simpleNotificationAction(this.api.notificationMarkRead(id));
+  }
+
+  notificationMarkAllRead(): Promise<boolean> {
+    return this.simpleNotificationAction(this.api.notificationMarkAllRead());
+  }
+
+  notificationDismiss(id: string): Promise<boolean> {
+    return this.simpleNotificationAction(this.api.notificationDismiss(id));
+  }
+
+  notificationDismissAllRead(): Promise<boolean> {
+    return this.simpleNotificationAction(this.api.notificationDismissAllRead());
+  }
+
+  private async simpleNotificationAction(res: Promise<RpcResult>): Promise<boolean> {
+    const result = await res;
+    if (result.ok) {
+      await this.refreshNotifications();
+      return true;
+    }
+    this.showToast(describeError(result));
+    return false;
+  }
+
+  // Todo mutations (workspace.todo.* / workspace.status.*): the checklist
+  // snapshot rides on the workspace list, so every one is followed by a fresh
+  // list; a failure is a toast, like the other write paths.
+
+  todoAdd(workspaceId: string, text: string): Promise<boolean> {
+    return this.simpleTodoAction(this.api.todoAdd(workspaceId, text));
+  }
+
+  todoSetState(workspaceId: string, itemId: string, state: string): Promise<boolean> {
+    return this.simpleTodoAction(this.api.todoSetState(workspaceId, itemId, state));
+  }
+
+  todoEdit(workspaceId: string, itemId: string, text: string): Promise<boolean> {
+    return this.simpleTodoAction(this.api.todoEdit(workspaceId, itemId, text));
+  }
+
+  todoRemove(workspaceId: string, itemId: string): Promise<boolean> {
+    return this.simpleTodoAction(this.api.todoRemove(workspaceId, itemId));
+  }
+
+  statusSet(workspaceId: string, status: string): Promise<boolean> {
+    return this.simpleTodoAction(this.api.statusSet(workspaceId, status));
+  }
+
+  private async simpleTodoAction(res: Promise<RpcResult>): Promise<boolean> {
+    const result = await res;
+    if (result.ok) {
+      await this.refreshWorkspaces();
+      return true;
+    }
+    this.showToast(describeError(result));
+    return false;
+  }
+
   private async pollWorkspaces(): Promise<number> {
     await this.refreshWorkspaces();
     return WORKSPACE_IDLE_MS;
@@ -817,11 +931,20 @@ export class AppStore {
       if (this.timelineWanted) {
         this.timelinePoller.start(TIMELINE_POLL_MS);
       }
+      if (this.notificationsWanted) {
+        this.notificationPoller.start(FEED_POLL_MS);
+        this.notificationPoller.kick();
+      } else {
+        this.notifBadgePoller.start(5000);
+        this.notifBadgePoller.kick();
+      }
       this.refreshAll();
     } else if (state === ConnState.Disconnected) {
       this.workspacePoller.stop();
       this.feedPoller.stop();
       this.timelinePoller.stop();
+      this.notificationPoller.stop();
+      this.notifBadgePoller.stop();
     }
   }
 

@@ -1040,12 +1040,58 @@ const WIDE = [
   /**
    * The workspace's non-terminal surfaces, from surfaces[] (mirrors
    * decodeMacSurfaces in the native app). Terminals are left out: terminals[]
-   * already lists them, with the id replay takes.
+   * already lists them, with the id replay takes. A todo surface carries its
+   * checklist snapshot right on the surface record.
    */
   function decodeMacSurfaces(value) {
     return objects(value)
-      .map((s) => ({ surfaceId: str(s.surface_id), kind: str(s.kind), title: str(s.title) }))
+      .map((s) => {
+        const surface = { surfaceId: str(s.surface_id), kind: str(s.kind), title: str(s.title), todo: decodeTodoSnapshot(s.todo) };
+        return surface;
+      })
       .filter((s) => s.surfaceId !== '' && s.kind !== 'terminal');
+  }
+
+  /**
+   * The checklist snapshot of a todo surface (TerminalController+MobileSurfaces
+   * mobileTodoPayload): status lane, whether the workspace hides it, and the
+   * items in the Mac's storage order. null on every other surface.
+   */
+  function decodeTodoSnapshot(value) {
+    const rec = asObject(value);
+    if (rec === null) {
+      return null;
+    }
+    return {
+      status: str(rec.status),
+      statusHidden: bool(rec.status_hidden),
+      items: objects(rec.items).map((it) => ({
+        id: str(it.id),
+        text: str(it.text),
+        state: str(it.state),
+        origin: str(it.origin)
+      }))
+    };
+  }
+
+  /**
+   * Decodes notification.list: every notification, newest first, with read
+   * state. created_at is an ISO 8601 string (not the workspace list's epoch
+   * seconds), parsed to ms here for the day grouping and row times.
+   */
+  function decodeNotificationList(result) {
+    const rec = asObject(result);
+    return objects(rec === null ? null : rec.notifications).map((n) => ({
+      id: str(n.id),
+      workspaceId: str(n.workspace_id),
+      surfaceId: optStr(n.surface_id) || '',
+      title: str(n.title),
+      subtitle: optStr(n.subtitle) || '',
+      body: optStr(n.body) || '',
+      tabTitle: optStr(n.tab_title) || '',
+      createdAtMs: Date.parse(str(n.created_at)) || 0,
+      isRead: bool(n.is_read)
+    }));
   }
 
   function decodeGroups(value) {
@@ -1141,6 +1187,9 @@ const WIDE = [
     id: '', title: '', isSelected: false, isPinned: false, hasUnread: false, unreadCount: 0,
     lastActivityAt: 0, preview: '', currentDirectory: '', groupId: '', terminals: [], macSurfaces: []
   };
+
+  /** The todo payload a surface without one decodes to; TodoSurface null check keys off this. */
+  const NO_TODO = { status: '', statusHidden: false, items: [] };
 
   /** What a row is called: its title, or its directory when it has none. */
   function displayName(ws) {
@@ -1576,7 +1625,7 @@ const WIDE = [
 
   // ---------------------------------------------------------------- read-only
 
-  const READ_ONLY_METHODS = ['mobile.host.status', 'mobile.workspace.list', 'feed.list', 'surface.read_text'];
+  const READ_ONLY_METHODS = ['mobile.host.status', 'mobile.workspace.list', 'feed.list', 'surface.read_text', 'notification.list'];
 
   /**
    * Whether a read-only pairing may send this request. A read-only pairing
@@ -1934,6 +1983,8 @@ const WIDE = [
     encodeKey: encodeKey,
     ModifierState: ModifierState,
     decodeFeedList: decodeFeedList,
+    decodeNotificationList: decodeNotificationList,
+    NO_TODO: NO_TODO,
     CONCLUSION: CONCLUSION,
     conclusionOf: conclusionOf,
     decodeEvent: decodeEvent,

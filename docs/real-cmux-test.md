@@ -86,6 +86,16 @@
 
 解散分组（保留工作区）与删除的区别在模拟 cmux 上已验（`TestDemoWorkspaceGroups`）；真实 Mac 上若某个动词报了 `invalid_state` / `invalid_request`，把原文记下来——那是模拟器对不上的地方。
 
+### 2E. 待办清单与通知（用户在场；只动测试工作区与临时通知）
+
+| # | 操作 | 预期 | Mac 侧确认 | 恢复 |
+| --- | --- | --- | --- | --- |
+| 2.19 | 给「cmux-Harmony 测试」的工作区开一个待办清单（Mac 上 `workspace.todo.add` 或面板里手动加）；手机终端菜单 →「Mac 表面」段选「待办清单」 | 终端区是清单本身：状态通道、进度、条目、添加框；条目与 Mac 一致 | Mac 上清单内容 | 关掉面板 |
+| 2.20 | 点一条的状态圈循环到 completed；再点一次文字行内编辑改一字；✕ 删一条；末尾添加一条 | 每次改动后清单跟着刷新（改动走 `workspace.todo.*`，快照随列表回来）；Mac 上同步可见 | Mac 的清单面板 | 删掉测试条目 |
+| 2.21 | 状态通道菜单选一个通道，再选 Automatic | 通道胶囊与 Mac 的 `workspace.status.get` 一致（`effective`/`override`） | Mac 的状态通道 | 切回原状 |
+| 2.22 | 让 Mac 产生一条通知（agent 提示或 `notification.create`）；手机首页「通知」→ 行里「标为已读」→「忽略」 | 角标减一；行变已读样式；忽略后行消失；`notification.list` 与页面一致 | Mac 的通知中心 | — |
+| 2.23 | 「全部已读」（确认后）与「清除已读」 | 全部已读后角标消失；清除已读把已读行都清掉（`dismissed: N`） | Mac 的通知中心 | — |
+
 ## 3. 出问题时抓什么
 
 - 网关日志（`--log-level debug`）：方法名、错误码、`host_elapsed_ms`。

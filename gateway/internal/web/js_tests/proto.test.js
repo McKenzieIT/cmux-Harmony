@@ -175,7 +175,9 @@ test('decodeWorkspaceList reads the shape the local socket really sends', () => 
        "unread_count":3,"last_activity_at":1700000000.5,"preview":null,"preview_at":null,"group_id":"g1",
        "custom_color":null,"current_directory":"/tmp","simulators":[],
        "surfaces":[{"surface_id":"s1","kind":"terminal","title":"zsh","is_focused":false,"file_path":null},
-                   {"surface_id":"b1","kind":"browser","title":"docs","is_focused":false,"file_path":null}],
+                   {"surface_id":"b1","kind":"browser","title":"docs","is_focused":false,"file_path":null},
+                   {"surface_id":"t9","kind":"todo","title":"待办","is_focused":false,"file_path":null,
+                    "todo":{"status":"working","status_hidden":false,"items":[{"id":"i1","text":"first","state":"pending","origin":"user"}]}}],
        "terminals":[{"id":"s0","title":"first","current_directory":"/tmp","is_ready":true,"is_focused":false,
                      "agent_source":null,"agent_state":null},
                     {"id":"s1","title":"zsh","current_directory":"/tmp","is_ready":true,"is_focused":true,
@@ -191,7 +193,11 @@ test('decodeWorkspaceList reads the shape the local socket really sends', () => 
   assert.deepEqual(r.workspaces[0].terminals.map((t) => t.surfaceId), ['s0', 's1']);
   assert.equal(r.workspaces[0].terminals[1].isFocused, true);
   // Only the non-terminal surfaces are kept: terminals[] already has the rest.
-  assert.deepEqual(r.workspaces[0].macSurfaces, [{ surfaceId: 'b1', kind: 'browser', title: 'docs' }]);
+  // A todo surface carries its checklist snapshot; others decode it to null.
+  assert.deepEqual(r.workspaces[0].macSurfaces, [
+    { surfaceId: 'b1', kind: 'browser', title: 'docs', todo: null },
+    { surfaceId: 't9', kind: 'todo', title: '待办', todo: { status: 'working', statusHidden: false, items: [{ id: 'i1', text: 'first', state: 'pending', origin: 'user' }] } }
+  ]);
   assert.equal(r.workspaces[1].groupId, '');
   assert.equal(r.workspaces[1].terminals.length, 0);
   assert.deepEqual(r.workspaces[1].macSurfaces, []);
@@ -803,4 +809,25 @@ test('the key bar keeps the saved order and shown flags and adds new keys at the
   // A key the default bar leaves out is in the layout, hidden, so settings can offer it.
   const del = P.resolveKeyLayout([]).find((e) => e.id === 'del');
   assert.equal(del.shown, false);
+});
+
+test('decodeNotificationList reads ISO created_at and keeps read state', () => {
+  const rows = P.decodeNotificationList(JSON.parse(`{
+    "notifications":[
+      {"id":"n1","workspace_id":"w1","workspace_ref":"workspace:1","surface_id":null,"surface_ref":null,
+       "title":"Claude Code","subtitle":"","body":"build passed","created_at":"2026-12-31T12:00:00Z","tab_title":null,"is_read":false},
+      {"id":"n2","workspace_id":"w2","workspace_ref":"workspace:2","surface_id":"s2","surface_ref":"surface:2",
+       "title":"npm test","subtitle":"failed","body":"","created_at":"2026-12-30T08:30:00+08:00","tab_title":"docs","is_read":true}
+    ]}`));
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].id, 'n1');
+  assert.equal(rows[0].surfaceId, '');
+  assert.equal(rows[0].body, 'build passed');
+  assert.equal(rows[0].isRead, false);
+  // The ISO string parses to the same moment regardless of its offset.
+  assert.equal(rows[0].createdAtMs, Date.UTC(2026, 11, 31, 12, 0, 0));
+  assert.equal(rows[1].surfaceId, 's2');
+  assert.equal(rows[1].tabTitle, 'docs');
+  assert.equal(rows[1].isRead, true);
+  assert.equal(P.decodeNotificationList(null).length, 0);
 });

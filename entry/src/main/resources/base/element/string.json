@@ -194,6 +194,31 @@
     { "name": "group_remove_from", "value": "从分组移出" },
     { "name": "group_move_to", "value": "移到分组…" },
     { "name": "group_new", "value": "新建分组…" },
-    { "name": "group_name_hint", "value": "分组名称（这个工作区会成为分组头）" }
+    { "name": "group_name_hint", "value": "分组名称（这个工作区会成为分组头）" },
+
+    { "name": "home_notifications", "value": "通知" },
+    { "name": "notif_title", "value": "通知" },
+    { "name": "notif_hint", "value": "Mac 侧栏的通知都汇集在这里" },
+    { "name": "notif_mark_all", "value": "全部已读" },
+    { "name": "notif_clear_read", "value": "清除已读" },
+    { "name": "notif_unread_only", "value": "未读" },
+    { "name": "notif_empty", "value": "没有通知" },
+    { "name": "notif_mark_read", "value": "标为已读" },
+    { "name": "notif_dismiss", "value": "忽略" },
+    { "name": "notif_mark_all_title", "value": "全部标为已读？" },
+    { "name": "notif_mark_all_message", "value": "把 Mac 上所有通知都标为已读。" },
+    { "name": "notif_open_gone", "value": "这个通知的工作区已不在列表里" },
+    { "name": "time_today", "value": "今天" },
+    { "name": "time_yesterday", "value": "昨天" },
+    { "name": "time_month_day", "value": "%d月%d日" },
+    { "name": "todo_add_hint", "value": "新的待办条目" },
+    { "name": "todo_add", "value": "添加" },
+    { "name": "todo_empty", "value": "还没有条目。在这里加的条目会和 Mac 保持同步。" },
+    { "name": "todo_status_auto", "value": "自动" },
+    { "name": "todo_status_todo", "value": "待办" },
+    { "name": "todo_status_working", "value": "进行中" },
+    { "name": "todo_status_attention", "value": "需要注意" },
+    { "name": "todo_status_review", "value": "待审查" },
+    { "name": "todo_status_done", "value": "完成" }
   ]
 }

@@ -29,3 +29,21 @@ export function truncate(text: string, max: number): string {
   }
   return text.substring(0, max - 1) + '…';
 }
+
+/**
+ * The day a notification belongs to, as the official notifications tab's day
+ * sections label them: today, yesterday, else the date.
+ */
+export function dayLabel(epochMs: number): string {
+  const d = new Date(epochMs);
+  const now = new Date();
+  const midnight = (x: Date): number => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = (midnight(now) - midnight(d)) / 86400000;
+  if (diff < 1) {
+    return RES.string('time_today');
+  }
+  if (diff < 2) {
+    return RES.string('time_yesterday');
+  }
+  return RES.string('time_month_day', d.getMonth() + 1, d.getDate());
+}

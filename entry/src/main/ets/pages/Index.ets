@@ -3,6 +3,7 @@ import { AppRuntime } from '../common/AppRuntime';
 import { AppStore } from '../store/AppStore';
 import { FeedView } from '../view/FeedView';
 import { HomeView } from '../view/HomeView';
+import { NotificationsView } from '../view/NotificationsView';
 import { PairingView } from '../view/PairingView';
 import { TerminalView } from '../view/TerminalView';
 
@@ -43,6 +44,8 @@ struct Index {
       TerminalView({ stack: this.pathStack })
     } else if (name === 'feed') {
       FeedView()
+    } else if (name === 'notifications') {
+      NotificationsView({ stack: this.pathStack })
     }
   }
 

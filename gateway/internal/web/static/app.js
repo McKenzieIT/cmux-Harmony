@@ -113,6 +113,21 @@
     openOnMac: '在 Mac 上打开',
     backToTerminal: '返回终端',
     openedOnMac: '已在 Mac 上打开',
+    todoAddEmpty: '先写点内容再添加',
+    todoDelete: '删除',
+    todoStatusAuto: '自动',
+    todoStatusLanes: { todo: '待办', working: '进行中', 'needs-attention': '需要注意', review: '待审查', done: '完成' },
+    todoStates: { pending: '○', in_progress: '◐', completed: '●' },
+    todoProgress: '%d/%d',
+    notifMarkAllTitle: '全部标为已读？',
+    notifMarkAllMessage: '把 Mac 上所有通知都标为已读。',
+    notifMarkAll: '全部已读',
+    notifMarkRead: '标为已读',
+    notifDismiss: '忽略',
+    notifToday: '今天',
+    notifYesterday: '昨天',
+    notifOpenFailed: '这个通知的工作区已不在列表里',
+    todoFailed: '待办没有改成，Mac 那边拒绝了这次修改',
     pasteKey: '粘贴',
     clipEmpty: '剪贴板没有文本',
     historyLoading: '正在加载历史…',
@@ -278,6 +293,11 @@
     timelineLoaded: false,
     feedUnavailable: false,
     pendingOnly: false,
+    // Mac 侧栏的通知：notification.list 的行。页面开着时 1.5 s 轮询，其余
+    // 时间 5 s 轮询一次只为角标。
+    notifications: [],
+    notificationsLoaded: false,
+    notifUnreadOnly: false,
     screen: 'pair',
     opened: { workspaceId: '', surfaceId: '', title: '', macSurfaceId: '' },
     fitWidth: lsGet(LS.fit) !== '0',
@@ -665,6 +685,16 @@
     await refreshTimeline();
     return TIMELINE_POLL_MS;
   });
+  // The notifications page polls like the feed; the badge keeps its own slow
+  // poll so the header shows the unread count everywhere else.
+  const notificationPoller = new P.PeriodicPoller(async () => {
+    await refreshNotifications();
+    return FEED_POLL_MS;
+  });
+  const notifBadgePoller = new P.PeriodicPoller(async () => {
+    await refreshNotifications();
+    return 5000;
+  });
 
   const term = {
     model: new P.GridModel(),
@@ -764,6 +794,36 @@
       timelinePoller.kick();
     } else {
       timelinePoller.stop();
+    }
+  }
+
+  async function refreshNotifications() {
+    if (!ready()) {
+      return;
+    }
+    const res = await conn.request('notification.list', {});
+    if (res.ok) {
+      state.notifications = P.decodeNotificationList(res.result);
+      state.notificationsLoaded = true;
+      if (state.screen === 'notifications') {
+        renderNotifications();
+      }
+    }
+    renderHeader();
+  }
+
+  /** The notifications page came on screen (or left): swap the fast page poll for the slow badge poll. */
+  function showNotifications(wanted) {
+    if (wanted) {
+      notifBadgePoller.stop();
+      notificationPoller.start(FEED_POLL_MS);
+      notificationPoller.kick();
+    } else {
+      notificationPoller.stop();
+      if (state.connState === 'connected') {
+        notifBadgePoller.start(5000);
+        notifBadgePoller.kick();
+      }
     }
   }
 
@@ -1333,7 +1393,7 @@
     $('host-name').textContent = name;
 
     const paired = state.token !== '';
-    $('nav-back').classList.toggle('hidden', state.screen !== 'terminal' && state.screen !== 'feed');
+    $('nav-back').classList.toggle('hidden', state.screen !== 'terminal' && state.screen !== 'feed' && state.screen !== 'notifications');
     // On the terminal page the back button carries how many other workspaces are unread.
     const others = state.screen === 'terminal' ? P.unreadWorkspaceCount(state.workspaces, state.opened.workspaceId) : 0;
     const backBadge = $('nav-back-badge');
@@ -1349,6 +1409,11 @@
     const badge = $('feed-badge');
     badge.textContent = state.feed.length > 99 ? '99+' : String(state.feed.length);
     badge.classList.toggle('hidden', state.feed.length === 0);
+    $('nav-notifications').classList.toggle('hidden', !paired || state.screen === 'notifications' || state.screen === 'terminal');
+    const unreadNotifications = state.notifications.filter((n) => !n.isRead).length;
+    const notifBadge = $('notification-badge');
+    notifBadge.textContent = unreadNotifications > 99 ? '99+' : String(unreadNotifications);
+    notifBadge.classList.toggle('hidden', unreadNotifications === 0);
   }
 
   /** Shows or hides what a read-only pairing must not offer; call after renderHeader/renderScreen. */
@@ -1377,6 +1442,8 @@
       renderWorkspaces();
     } else if (state.screen === 'feed') {
       renderFeed();
+    } else if (state.screen === 'notifications') {
+      renderNotifications();
     } else if (state.screen === 'terminal') {
       renderTermSheet();
       renderMacSurface();
@@ -1386,7 +1453,10 @@
 
   function showScreen(name) {
     state.screen = name;
-    const screens = { pair: 'screen-pair', list: 'screen-list', terminal: 'screen-terminal', feed: 'screen-feed' };
+    const screens = {
+      pair: 'screen-pair', list: 'screen-list', terminal: 'screen-terminal', feed: 'screen-feed',
+      notifications: 'screen-notifications'
+    };
     for (const key of Object.keys(screens)) {
       $(screens[key]).classList.toggle('hidden', key !== name);
     }
@@ -1398,6 +1468,7 @@
     }
     // The timeline is only kept fresh while the approvals page shows it.
     showTimeline(name === 'feed' && state.connState === 'connected');
+    showNotifications(name === 'notifications' && state.connState === 'connected');
     render();
   }
 
@@ -1569,15 +1640,268 @@
   function renderMacSurface() {
     const s = currentMacSurface();
     const showing = s !== null;
-    $('mac-surface').classList.toggle('hidden', !showing);
+    const isTodo = showing && s.kind === 'todo' && s.todo !== null;
+    $('mac-surface').classList.toggle('hidden', !showing || isTodo);
+    $('todo-surface').classList.toggle('hidden', !isTodo);
     $('term-scroll').classList.toggle('hidden', showing);
-    if (showing) {
+    if (showing && !isTodo) {
       const kind = surfaceKindLabel(s.kind);
       $('mac-surface-kind').textContent = kind;
       $('mac-surface-title').textContent = s.title;
       $('mac-surface-hint').textContent = TEXT.surfaceHint.replace('%s', kind);
       $('mac-open').classList.toggle('hidden', !canFocusSurface());
     }
+    if (isTodo) {
+      $('todo-addrow').classList.toggle('hidden', state.readOnly);
+      renderTodoSurface(s);
+    }
+  }
+
+  /**
+   * The todo surface as the checklist it is, like the official app's
+   * TodoSurfaceView: the status lane with its menu, the progress, the items
+   * (tap the state to cycle it, the text to edit, swipe-length delete on the
+   * right) and the add field. The snapshot rides on the workspace list, so
+   * every mutation is followed by a fresh fetch.
+   */
+  function renderTodoSurface(s) {
+    const todo = s.todo !== null ? s.todo : P.NO_TODO;
+    const ro = state.readOnly;
+    const lane = TEXT.todoStatusLanes[todo.status] || todo.status;
+    $('todo-status-label').textContent = todo.statusHidden ? '' : lane;
+    $('todo-status').classList.toggle('hidden', todo.statusHidden || ro);
+    const done = todo.items.filter((it) => it.state === 'completed').length;
+    $('todo-progress').textContent = TEXT.todoProgress.replace('%d', done).replace('%d', todo.items.length);
+    const list = $('todo-items');
+    list.textContent = '';
+    $('todo-empty').classList.toggle('hidden', todo.items.length > 0);
+    for (const it of todo.items) {
+      const row = el('div', 'todo-item' + (it.state === 'completed' ? ' completed' : ''));
+      const stateBtn = el('button', 'todo-state');
+      stateBtn.type = 'button';
+      stateBtn.textContent = TEXT.todoStates[it.state] || '○';
+      stateBtn.setAttribute('aria-label', it.state);
+      if (!ro) {
+        stateBtn.addEventListener('click', () => cycleTodoState(it));
+      }
+      row.appendChild(stateBtn);
+      if (!ro && it.id === todoEditId) {
+        // Editing is state, not a DOM swap: the workspace poller rebuilds this
+        // list every couple of seconds, and a planted input would not survive
+        // it. The draft lives with the id, so re-renders keep it.
+        const input = el('input', 'todo-input-edit');
+        input.type = 'text';
+        input.maxLength = 500;
+        input.value = todoDraft;
+        input.addEventListener('input', () => {
+          todoDraft = input.value;
+        });
+        const commit = () => {
+          const value = todoDraft.trim();
+          const id = it.id;
+          todoEditId = '';
+          todoDraft = '';
+          if (value !== '' && value !== it.text) {
+            todoRequest('workspace.todo.edit', { workspace_id: state.opened.workspaceId, id: id, text: value });
+          } else {
+            renderMacSurface();
+          }
+        };
+        input.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter') {
+            commit();
+          }
+        });
+        input.addEventListener('blur', commit);
+        row.appendChild(input);
+      } else {
+        const text = el('span', 'todo-text');
+        text.textContent = it.text;
+        row.appendChild(text);
+        if (!ro) {
+          text.addEventListener('click', () => {
+            todoEditId = it.id;
+            todoDraft = it.text;
+            renderMacSurface();
+            const active = $('todo-items').querySelector('.todo-input-edit');
+            if (active !== null) {
+              active.focus();
+              active.select();
+            }
+          });
+          const del = el('button', 'todo-del');
+          del.type = 'button';
+          del.textContent = '✕';
+          del.setAttribute('aria-label', TEXT.todoDelete);
+          del.addEventListener('click', () => todoRequest('workspace.todo.remove', { workspace_id: state.opened.workspaceId, id: it.id }));
+          row.appendChild(del);
+        }
+      }
+      list.appendChild(row);
+    }
+    // The workspace poller rebuilds this list every couple of seconds; while
+    // the edit is on, hand the focus back so typing survives it.
+    if (todoEditId !== '') {
+      const active = list.querySelector('.todo-input-edit');
+      if (active !== null) {
+        const at = active.value.length;
+        active.focus();
+        active.setSelectionRange(at, at);
+      }
+    }
+    $('todo-open').classList.toggle('hidden', !canFocusSurface());
+  }
+
+  /** The item being edited inline, and its draft; survive the poller's rebuilds. */
+  let todoEditId = '';
+  let todoDraft = '';
+
+  function cycleTodoState(it) {
+    const order = ['pending', 'in_progress', 'completed'];
+    const next = order[(order.indexOf(it.state) + 1) % order.length];
+    todoRequest('workspace.todo.set_state', { workspace_id: state.opened.workspaceId, id: it.id, state: next });
+  }
+
+  /** One todo mutation, then a fresh list: the snapshot rides on the workspace list. */
+  async function todoRequest(method, params) {
+    const res = await conn.request(method, params);
+    if (res.ok) {
+      workspacePoller.kick();
+    } else {
+      toast(P.describeError(res));
+    }
+  }
+
+  /** The status lane menu: the five lanes plus Automatic, which clears the override. */
+  function openTodoStatusMenu() {
+    const s = currentMacSurface();
+    if (s === null || s.todo === null) {
+      return;
+    }
+    const list = $('todo-status-list');
+    list.textContent = '';
+    const lanes = Object.keys(TEXT.todoStatusLanes);
+    for (const lane of lanes) {
+      const btn = el('button', 'btn sheet-btn' + (s.todo.status === lane ? ' on' : ''));
+      btn.type = 'button';
+      btn.textContent = (s.todo.status === lane ? '✓ ' : '') + TEXT.todoStatusLanes[lane];
+      btn.addEventListener('click', () => {
+        $('todo-status-sheet').classList.add('hidden');
+        todoRequest('workspace.status.set', { workspace_id: state.opened.workspaceId, status: lane });
+      });
+      list.appendChild(btn);
+    }
+    const auto = el('button', 'btn sheet-btn');
+    auto.type = 'button';
+    auto.textContent = TEXT.todoStatusAuto;
+    auto.addEventListener('click', () => {
+      $('todo-status-sheet').classList.add('hidden');
+      todoRequest('workspace.status.set', { workspace_id: state.opened.workspaceId, status: 'auto' });
+    });
+    list.appendChild(auto);
+    $('todo-status-sheet').classList.remove('hidden');
+  }
+
+  // ---------------------------------------------------------------- notifications
+
+  /** The rows grouped by calendar day, newest first, like the official tab's day sections. */
+  function notifDayLabel(ms) {
+    const d = new Date(ms);
+    const now = new Date();
+    const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const diff = (day(now) - day(d)) / 86400000;
+    if (diff === 0) {
+      return TEXT.notifToday;
+    }
+    if (diff === 1) {
+      return TEXT.notifYesterday;
+    }
+    return (d.getMonth() + 1) + '月' + d.getDate() + '日';
+  }
+
+  function renderNotifications() {
+    const list = $('notif-list');
+    list.textContent = '';
+    const rows = state.notifUnreadOnly ? state.notifications.filter((n) => !n.isRead) : state.notifications;
+    $('notif-empty').classList.toggle('hidden', rows.length > 0);
+    $('notif-unread').classList.toggle('on', state.notifUnreadOnly);
+    $('notif-unread').setAttribute('aria-pressed', state.notifUnreadOnly ? 'true' : 'false');
+    const canAct = !state.readOnly;
+    $('notif-mark-all').classList.toggle('hidden', !canAct);
+    $('notif-clear-read').classList.toggle('hidden', !canAct);
+    let day = '';
+    for (const n of rows) {
+      const label = notifDayLabel(n.createdAtMs);
+      if (label !== day) {
+        day = label;
+        list.appendChild(el('div', 'notif-day', label));
+      }
+      list.appendChild(renderNotificationRow(n, canAct));
+    }
+  }
+
+  /**
+   * One notification row, shaped like the official tab's: the workspace is the
+   * headline (agents reuse one generic title), the notification's own title
+   * demotes to the secondary line, the body is the preview. Tapping opens the
+   * workspace; mark-read and dismiss sit under the row.
+   */
+  function renderNotificationRow(n, canAct) {
+    const ws = state.workspaces.find((w) => w.id === n.workspaceId);
+    const headline = ws !== undefined && ws.title !== '' ? ws.title : (n.tabTitle !== '' ? n.tabTitle : n.title);
+    const secondary = ws !== undefined && headline !== n.title ? n.title : '';
+    const preview = n.body !== '' ? n.body : n.subtitle;
+    const row = el('button', 'notif-row' + (n.isRead ? ' read' : ''));
+    row.type = 'button';
+    const top = el('div', 'notif-top');
+    top.appendChild(el('span', 'notif-dot'));
+    top.appendChild(el('span', 'notif-headline', truncate(headline, 32)));
+    top.appendChild(el('span', 'notif-time', relativeTime(n.createdAtMs / 1000)));
+    row.appendChild(top);
+    if (secondary !== '') {
+      row.appendChild(el('div', 'notif-preview', truncate(secondary, 40)));
+    }
+    if (preview !== '') {
+      row.appendChild(el('div', 'notif-preview', truncate(preview, 64)));
+    }
+    if (canAct) {
+      const actions = el('div', 'notif-actions');
+      if (!n.isRead) {
+        const read = el('button', 'btn');
+        read.type = 'button';
+        read.textContent = TEXT.notifMarkRead;
+        read.addEventListener('click', async (ev) => {
+          ev.stopPropagation();
+          const res = await conn.request('notification.mark_read', { id: n.id });
+          if (!res.ok) {
+            toast(P.describeError(res));
+          }
+          await refreshNotifications();
+        });
+        actions.appendChild(read);
+      }
+      const dismiss = el('button', 'btn');
+      dismiss.type = 'button';
+      dismiss.textContent = TEXT.notifDismiss;
+      dismiss.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        const res = await conn.request('notification.dismiss', { id: n.id });
+        if (!res.ok) {
+          toast(P.describeError(res));
+        }
+        await refreshNotifications();
+      });
+      actions.appendChild(dismiss);
+      row.appendChild(actions);
+    }
+    row.addEventListener('click', () => {
+      if (ws !== undefined) {
+        openWorkspace(ws);
+      } else {
+        toast(TEXT.notifOpenFailed);
+      }
+    });
+    return row;
   }
 
   /** "Open on Mac": the Mac selects the workspace and focuses the surface there. */
@@ -2036,6 +2360,10 @@
         title.textContent = TEXT.groupDeleteTitle;
         ok.textContent = TEXT.groupDelete;
         message.textContent = TEXT.groupDeleteMessage;
+      } else if (mode === 'confirm-mark-all') {
+        title.textContent = TEXT.notifMarkAllTitle;
+        ok.textContent = TEXT.notifMarkAll;
+        message.textContent = TEXT.notifMarkAllMessage;
       } else {
         title.textContent = ws !== undefined && ws.title !== '' ? ws.title : TEXT.close;
         ok.textContent = TEXT.close;
@@ -2100,6 +2428,13 @@
       const groupId = dialogGroupId;
       closeDialog();
       await workspaceRequest('workspace.group.delete', { group_id: groupId, close_workspaces: true });
+    } else if (dialogMode === 'confirm-mark-all') {
+      closeDialog();
+      const res = await conn.request('notification.mark_read', { all: true });
+      if (!res.ok) {
+        toast(P.describeError(res));
+      }
+      await refreshNotifications();
     } else {
       const wsId = dialogWsId;
       closeDialog();
@@ -2565,7 +2900,13 @@
       if (state.screen === 'feed') {
         timelinePoller.start(TIMELINE_POLL_MS);
       }
+      if (state.screen === 'notifications') {
+        notificationPoller.start(FEED_POLL_MS);
+      } else {
+        notifBadgePoller.start(5000);
+      }
       refreshAll();
+      refreshNotifications();
       if (state.screen === 'terminal') {
         term.poller.kick();
       }
@@ -2573,6 +2914,8 @@
       workspacePoller.stop();
       feedPoller.stop();
       timelinePoller.stop();
+      notificationPoller.stop();
+      notifBadgePoller.stop();
     }
     render();
   };
@@ -3066,6 +3409,44 @@
       state.opened.macSurfaceId = '';
       renderScreen();
       term.poller.kick();
+    });
+    // The todo surface's checklist; every mutation is followed by a fresh list.
+    $('todo-add').addEventListener('click', () => {
+      const input = $('todo-input');
+      const text = input.value.trim();
+      if (text === '') {
+        toast(TEXT.todoAddEmpty);
+        return;
+      }
+      input.value = '';
+      todoRequest('workspace.todo.add', { workspace_id: state.opened.workspaceId, text: text });
+    });
+    $('todo-input').addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        $('todo-add').click();
+      }
+    });
+    $('todo-status').addEventListener('click', openTodoStatusMenu);
+    $('todo-status-cancel').addEventListener('click', () => $('todo-status-sheet').classList.add('hidden'));
+    $('todo-status-sheet').addEventListener('click', (ev) => {
+      if (ev.target === $('todo-status-sheet')) {
+        $('todo-status-sheet').classList.add('hidden');
+      }
+    });
+    $('todo-open').addEventListener('click', openOnMac);
+    // The notifications page.
+    $('nav-notifications').addEventListener('click', () => showScreen('notifications'));
+    $('notif-unread').addEventListener('click', () => {
+      state.notifUnreadOnly = !state.notifUnreadOnly;
+      renderNotifications();
+    });
+    $('notif-mark-all').addEventListener('click', () => openDialog('confirm-mark-all', ''));
+    $('notif-clear-read').addEventListener('click', async () => {
+      const res = await conn.request('notification.dismiss', { all_read: true });
+      if (!res.ok) {
+        toast(P.describeError(res));
+      }
+      await refreshNotifications();
     });
     $('alt-notice').addEventListener('click', () => {
       $('alt-dialog').classList.remove('hidden');

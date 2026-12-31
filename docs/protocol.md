@@ -172,6 +172,38 @@
 
 **条目只由真实 agent 经 cmux 的 hook 产生**（`cmux hooks feed --source <agent>`）；本地 socket 没有注入条目的方法。能从手机回复的三种都来自 Claude Code（权限请求、AskUserQuestion、ExitPlanMode；hook 由 cmux 的 wrapper 注入），Codex 在普通 TUI 下只有遥测、不出可回复的卡片。hook 最多等约 120 秒，超时回 `{}`、agent 退回自己终端里的提示——卡片出现后要尽快回复（来源：cmux 的 `docs/feed.md`，2026-12-30 读）。
 
+### `workspace.todo.*` / `workspace.status.*`（待办清单）
+
+待办清单是一个 **todo 表面**：`surfaces[].kind == "todo"` 的表面在 `mobile.workspace.list` 里自带清单快照（`TerminalController+MobileSurfaces.swift` 的 `mobileTodoPayload`）——`{status, status_hidden, items:[{id, text, state, origin}]}`，`status` 是工作区状态通道的生效值（`todo` / `working` / `needs-attention` / `review` / `done`），`state` ∈ `pending` / `in_progress` / `completed`，`origin` ∈ `user` / `agent`；清单上限 50 条、每条文本 500 字（`MobileTodoSnapshot.maxItems` / `MobileTodoItem.maxTextLength`）。Mac 的存储把完成的条目排在未完成之后，移动被限制在各自的分区里。
+
+改动走本地 socket 的细粒度动词（`ControlCommandCoordinator+WorkspaceTodo.swift`；官方通道的 `mobile.todo.*` / `mobile.status.*` 是它们的别名）：
+
+| 方法 | 参数 | 返回 |
+|---|---|---|
+| `workspace.todo.list` | `{workspace_id}` | `{workspace_id, workspace_ref, window_id?, window_ref?, items:[{id, text, state, origin, index}], progress:{completed, total, first_unchecked_text?}}` |
+| `workspace.todo.add` | `{workspace_id, text, state?, origin?}` | 清单身份 + `item`（带 `index`）+ `progress`；空文本 → `invalid_params`；满了 → `invalid_state "Checklist is full"` |
+| `workspace.todo.set_state` | `{workspace_id, id 或 index, state}` | 同上；条目不存在 → `not_found` |
+| `workspace.todo.edit` | `{workspace_id, id 或 index, text}` | 同上 |
+| `workspace.todo.remove` | `{workspace_id, id 或 index}` | 同上 + `removed_count` |
+| `workspace.todo.move` | `{workspace_id, id 或 index, to_index}` | 同上；`to_index` 被钳到该条目所在完成分区内 |
+| `workspace.todo.clear` | `{workspace_id}` | 同上（无 `item`） |
+| `workspace.status.get` / `set` / `cycle` | `{workspace_id}`（`set` 另带 `status`） | `{workspace_id, workspace_ref, window_id?, window_ref?, effective, inferred, override:{status, inferred_at_override}?, signals:{…}}` |
+
+状态通道的 `set` 接受五个通道值或 `auto`（清除手动覆盖，回到推断值）；`cycle` 把覆盖沿 `todo → working → needs-attention → review → done → todo` 前进一格；非法值 → `invalid_params`（错误信息原文列出六个合法值）。`effective = override ?? inferred`，`inferred` 由 Mac 的信号推断（agent 是否在等输入、在运行、PR 状态等，`signals` 里逐项给出）。官方 iOS 版的清单 surface（`TodoSurfaceView`）提供：状态通道菜单（含 Automatic）、条目打圈切换状态、点文字行内编辑、滑动删除、末尾添加框——两端照此实现；拖拽重排（`workspace.todo.move`）两端都没有接（手机的拖放手势），要动顺序暂时在 Mac 上动。
+
+### `notification.*`（通知）
+
+Mac 侧栏的通知（`ControlCommandCoordinator+Notification.swift`）。`notification.list` 无参数，返回 `{notifications:[{id, workspace_id, workspace_ref, surface_id?, surface_ref?, title, subtitle, body, created_at, tab_title?, is_read}]}`——**`created_at` 是 ISO 8601 字符串**（与 workspace list 的秒数不同）。官方 iOS 版的通知标签页（`NotificationFeedView`）按天分组、最新在前；行的**主标题是工作区标题**（agent 的通知共用一个通用标题，如 "Claude Code"，工作区才分得清行），通知自己的标题退居次行，`body` 做预览；带 未读筛选、「全部已读」（带确认）与逐行的已读/忽略。
+
+| 方法 | 参数 | 返回 | 备注 |
+|---|---|---|---|
+| `notification.list` | 无 | 见上 | **只读白名单内**，只读配对可用 |
+| `notification.mark_read` | `{id}` 或 `{workspace_id`（或 `tab_id`）`, surface_id?}` 或 `{all: true}`——**恰好一个选择器** | `{marked_read: N, id?/workspace_id+ref?/all?}` | 多选一少选都 `invalid_params`；id 不存在 → `not_found` |
+| `notification.dismiss` | `{id}` 或 `{all_read: true}`——恰好一个 | 按 id：该行载荷 + `dismissed: 1`；`all_read`：`{dismissed: N, all_read: true}`（只清除已读的行） | 同上 |
+| `notification.create` / `create_for_surface` / `create_for_target` / `clear` / `open` / `jump_to_unread` | 未使用 | | Mac 自己与脚本用 |
+
+iOS 的"标为未读"在本地接口上没有对应动词（只有 `mark_read`），两端都没做。
+
 ### `events.stream`
 `{"method":"events.stream","params":{"after_seq":0,"names":[],"categories":[],"include_heartbeats":true}}`。同一条连接随后变成事件流：先一条 `ack`，再重放保留的事件，然后是实时事件，每 15 s 一个心跳。
 
@@ -189,7 +221,7 @@
 
 ## 4. 可用但尚未使用
 
-`workspace.move_to_window / reorder`、`workspace.action` 的其余动作（`set_description`、`set_color`、`move_up`…）、`workspace.group` 的 `list / collapse / expand / move / set_color / set_icon / focus`（其余 9 个已在用，见上）、`workspace.todo.*`、`workspace.status.*`、`notification.list / mark_read / dismiss`、`mobile.terminal.scroll`（滚动 Mac 上的真实视口，不是取历史的方式）/ `viewport` / `mouse`。这些对应路线图里的阶段 4。
+`workspace.move_to_window / reorder`、`workspace.action` 的其余动作（`set_description`、`set_color`、`move_up`…）、`workspace.group` 的 `list / collapse / expand / move / set_color / set_icon / focus`（其余 9 个已在用，见上）、`workspace.todo` 的 `move / clear / set`（其余已在用，见上）、`mobile.terminal.scroll`（滚动 Mac 上的真实视口，不是取历史的方式）/ `viewport` / `mouse`。
 
 ## 5. 版本与错误码
 

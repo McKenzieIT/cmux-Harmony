@@ -12,6 +12,7 @@ import { GridStyle, Workspace, WorkspaceSurface, WorkspaceTerminal, decodeReplay
 import { badgeCount, unreadWorkspaceCount } from '../model/WorkspaceSections';
 import { RES } from '../common/Res';
 import { AppStore, describeError } from '../store/AppStore';
+import { TodoSurfaceView } from '../component/TodoSurfaceView';
 
 /** Pixel size of one terminal cell, in vp. */
 interface CellSize {
@@ -1159,6 +1160,12 @@ export struct TerminalView {
     return this.store.openedMacSurfaceId !== '';
   }
 
+  /** True while a todo surface stands in for the terminal: it draws as its checklist. */
+  private showingTodoSurface(): boolean {
+    const s = this.currentMacSurface();
+    return s !== null && s.kind === 'todo' && s.todo !== null;
+  }
+
   private pickerMacSurfaces(): WorkspaceSurface[] {
     const ws = this.currentWorkspace();
     return ws === null ? [] : ws.macSurfaces;
@@ -1631,7 +1638,12 @@ export struct TerminalView {
   
         Stack({ alignContent: Alignment.Center }) {
           if (this.showingMacSurface()) {
-            this.macSurfaceCard()
+            if (this.showingTodoSurface()) {
+              // A todo surface is the checklist it carries, not a fallback card.
+              TodoSurfaceView()
+            } else {
+              this.macSurfaceCard()
+            }
           } else {
             Scroll(this.scroller) {
                 // Created once its size is known (1x1 is only the placeholder), so

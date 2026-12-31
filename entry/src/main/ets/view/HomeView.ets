@@ -330,6 +330,28 @@ export struct HomeView {
             .margin({ top: -4, right: -4 })
         }
       }
+      Stack({ alignContent: Alignment.TopEnd }) {
+        Button($r('app.string.home_notifications'))
+          .fontSize(13)
+          .height(34)
+          .fontColor($r('app.color.text_primary'))
+          .backgroundColor($r('app.color.background'))
+          .onClick(() => {
+            this.stack.pushPath({ name: 'notifications' });
+          })
+        if (this.store.unreadNotificationCount() > 0) {
+          Text(this.store.unreadNotificationCount() > 99 ? '99+' : this.store.unreadNotificationCount().toString())
+            .fontSize(10)
+            .fontColor($r('app.color.on_accent'))
+            .backgroundColor($r('app.color.badge'))
+            .borderRadius(8)
+            .height(16)
+            .constraintSize({ minWidth: 16 })
+            .padding({ left: 4, right: 4 })
+            .textAlign(TextAlign.Center)
+            .margin({ top: -4, right: -4 })
+        }
+      }
       Button($r('app.string.home_unpair'))
         .fontSize(13)
         .height(34)

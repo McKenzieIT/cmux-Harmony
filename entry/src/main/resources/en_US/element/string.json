@@ -194,6 +194,31 @@
     { "name": "group_remove_from", "value": "Remove from Group" },
     { "name": "group_move_to", "value": "Move to Group…" },
     { "name": "group_new", "value": "New Group…" },
-    { "name": "group_name_hint", "value": "Group name (this workspace becomes its header)" }
+    { "name": "group_name_hint", "value": "Group name (this workspace becomes its header)" },
+
+    { "name": "home_notifications", "value": "Notifications" },
+    { "name": "notif_title", "value": "Notifications" },
+    { "name": "notif_hint", "value": "Notifications from the Mac's sidebar, collected here" },
+    { "name": "notif_mark_all", "value": "Mark All Read" },
+    { "name": "notif_clear_read", "value": "Clear Read" },
+    { "name": "notif_unread_only", "value": "Unread" },
+    { "name": "notif_empty", "value": "No notifications" },
+    { "name": "notif_mark_read", "value": "Mark as Read" },
+    { "name": "notif_dismiss", "value": "Dismiss" },
+    { "name": "notif_mark_all_title", "value": "Mark all as read?" },
+    { "name": "notif_mark_all_message", "value": "Marks every notification on the Mac as read." },
+    { "name": "notif_open_gone", "value": "This notification's workspace is no longer in the list" },
+    { "name": "time_today", "value": "Today" },
+    { "name": "time_yesterday", "value": "Yesterday" },
+    { "name": "time_month_day", "value": "%d/%d" },
+    { "name": "todo_add_hint", "value": "New checklist item" },
+    { "name": "todo_add", "value": "Add" },
+    { "name": "todo_empty", "value": "No items yet. Anything you add here stays in sync with your Mac." },
+    { "name": "todo_status_auto", "value": "Automatic" },
+    { "name": "todo_status_todo", "value": "Todo" },
+    { "name": "todo_status_working", "value": "Working" },
+    { "name": "todo_status_attention", "value": "Needs attention" },
+    { "name": "todo_status_review", "value": "Review" },
+    { "name": "todo_status_done", "value": "Done" }
   ]
 }

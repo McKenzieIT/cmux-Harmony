@@ -90,6 +90,51 @@ interface GroupIdParams {
   group_id: string;
 }
 
+interface WorkspaceTextParams {
+  workspace_id: string;
+  text: string;
+}
+
+interface TodoItemParams {
+  workspace_id: string;
+  id: string;
+}
+
+interface TodoStateParams {
+  workspace_id: string;
+  id: string;
+  state: string;
+}
+
+interface TodoEditParams {
+  workspace_id: string;
+  id: string;
+  text: string;
+}
+
+interface TodoMoveParams {
+  workspace_id: string;
+  id: string;
+  to_index: number;
+}
+
+interface WorkspaceStatusParams {
+  workspace_id: string;
+  status: string;
+}
+
+interface NotificationIdParams {
+  id: string;
+}
+
+interface NotificationAllReadParams {
+  all: boolean;
+}
+
+interface NotificationAllReadDismissParams {
+  all_read: boolean;
+}
+
 interface GroupRenameParams {
   group_id: string;
   name: string;
@@ -323,5 +368,73 @@ export class CmuxApi {
   groupCreate(name: string, childWorkspaceIds: string[]): Promise<RpcResult> {
     const params: GroupCreateParams = { name: name, child_workspace_ids: childWorkspaceIds };
     return this.conn.request('workspace.group.create', params);
+  }
+
+  // workspace.todo.* / workspace.status.* (cmux v0.65.2.2
+  // ControlCommandCoordinator+WorkspaceTodo): the checklist mutations behind the
+  // official channel's mobile.todo.* / mobile.status.* aliases. The snapshot
+  // itself rides on the todo surface in mobile.workspace.list.
+
+  todoAdd(workspaceId: string, text: string): Promise<RpcResult> {
+    const params: WorkspaceTextParams = { workspace_id: workspaceId, text: text };
+    return this.conn.request('workspace.todo.add', params);
+  }
+
+  todoSetState(workspaceId: string, itemId: string, state: string): Promise<RpcResult> {
+    const params: TodoStateParams = { workspace_id: workspaceId, id: itemId, state: state };
+    return this.conn.request('workspace.todo.set_state', params);
+  }
+
+  todoEdit(workspaceId: string, itemId: string, text: string): Promise<RpcResult> {
+    const params: TodoEditParams = { workspace_id: workspaceId, id: itemId, text: text };
+    return this.conn.request('workspace.todo.edit', params);
+  }
+
+  todoRemove(workspaceId: string, itemId: string): Promise<RpcResult> {
+    const params: TodoItemParams = { workspace_id: workspaceId, id: itemId };
+    return this.conn.request('workspace.todo.remove', params);
+  }
+
+  todoMove(workspaceId: string, itemId: string, toIndex: number): Promise<RpcResult> {
+    const params: TodoMoveParams = { workspace_id: workspaceId, id: itemId, to_index: toIndex };
+    return this.conn.request('workspace.todo.move', params);
+  }
+
+  /** Pins the manual status lane; status "auto" clears the override. */
+  statusSet(workspaceId: string, status: string): Promise<RpcResult> {
+    const params: WorkspaceStatusParams = { workspace_id: workspaceId, status: status };
+    return this.conn.request('workspace.status.set', params);
+  }
+
+  statusCycle(workspaceId: string): Promise<RpcResult> {
+    const params: WorkspaceIdParams = { workspace_id: workspaceId };
+    return this.conn.request('workspace.status.cycle', params);
+  }
+
+  // notification.* (cmux v0.65.2.2 ControlCommandCoordinator+Notification):
+  // list is read-only; mark_read and dismiss are writes.
+
+  notificationList(): Promise<RpcResult> {
+    return this.conn.request('notification.list', null);
+  }
+
+  notificationMarkRead(id: string): Promise<RpcResult> {
+    const params: NotificationIdParams = { id: id };
+    return this.conn.request('notification.mark_read', params);
+  }
+
+  notificationMarkAllRead(): Promise<RpcResult> {
+    const params: NotificationAllReadParams = { all: true };
+    return this.conn.request('notification.mark_read', params);
+  }
+
+  notificationDismiss(id: string): Promise<RpcResult> {
+    const params: NotificationIdParams = { id: id };
+    return this.conn.request('notification.dismiss', params);
+  }
+
+  notificationDismissAllRead(): Promise<RpcResult> {
+    const params: NotificationAllReadDismissParams = { all_read: true };
+    return this.conn.request('notification.dismiss', params);
   }
 }

@@ -124,6 +124,13 @@ type demoWorkspace struct {
 	focused int
 	// ref is the workspace's number in `kind:N` refs, as the real answers carry.
 	ref int
+	// The workspace's todo checklist (what a todo surface syncs) and the
+	// manual status override; todoItemsField nil means empty.
+	todoItemsField []demoTodoItem
+	todoOverride   string
+	todoOverrideAt time.Time
+	// todoHidden is the workspace opting out of the status lane.
+	todoHidden bool
 }
 
 type demoFeedItem map[string]any
@@ -196,14 +203,16 @@ func (d *Demo) inPinnedTier(ws *demoWorkspace) bool {
 type Demo struct {
 	*Fake
 
-	mu         sync.Mutex
-	workspaces []*demoWorkspace
-	groups     []demoGroup
-	terminals  map[string]*demoTerminal
-	feed       []demoFeedItem
-	selected   string
-	created    int
-	nextRef    int
+	mu            sync.Mutex
+	workspaces    []*demoWorkspace
+	groups        []demoGroup
+	terminals     map[string]*demoTerminal
+	feed          []demoFeedItem
+	notifications []demoNotification
+	selected      string
+	created       int
+	nextRef       int
+	todoSeq       int
 }
 
 const demoColumns = 100
@@ -381,6 +390,13 @@ func NewDemo() *Demo {
 	d.On("feed.permission.reply", func(req Request, reply ReplyFunc) { d.resolve(req, reply) })
 	d.On("feed.question.reply", func(req Request, reply ReplyFunc) { d.resolve(req, reply) })
 	d.On("feed.exit_plan.reply", func(req Request, reply ReplyFunc) { d.resolve(req, reply) })
+	for _, verb := range []string{"todo.list", "todo.add", "todo.set_state", "todo.edit", "todo.remove", "todo.move", "todo.clear", "status.get", "status.set", "status.cycle"} {
+		d.On("workspace."+verb, d.workspaceTodo)
+	}
+	d.On("notification.list", d.notificationList)
+	d.On("notification.mark_read", d.notificationMarkRead)
+	d.On("notification.dismiss", d.notificationDismiss)
+	d.seedTodoAndNotifications()
 	return d
 }
 
@@ -568,8 +584,13 @@ func (d *Demo) workspaceList() map[string]any {
 			})
 		}
 		for _, s := range ws.macSurfaces {
+			var todo any
+			if s.kind == "todo" {
+				todo = d.todoSnapshotPayload(ws)
+			}
 			surfaces = append(surfaces, map[string]any{
 				"surface_id": s.surfaceID, "kind": s.kind, "title": s.title, "is_focused": s.focused, "file_path": nil,
+				"todo": todo,
 			})
 		}
 		var preview any

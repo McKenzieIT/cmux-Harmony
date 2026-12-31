@@ -185,6 +185,48 @@ export interface WorkspaceSurface {
   /** terminal, browser, markdown, todo, … as the Mac names it. */
   kind: string;
   title: string;
+  /** A todo surface's checklist snapshot; null on every other surface. */
+  todo: TodoSnapshot | null;
+}
+
+/** One checklist item of a todo surface (cmux MobileTodoItem). */
+export interface TodoItem {
+  id: string;
+  text: string;
+  /** pending | in_progress | completed (cmux MobileTodoItemState). */
+  state: string;
+  /** user | agent. */
+  origin: string;
+}
+
+/**
+ * The checklist snapshot riding on a todo surface (cmux MobileTodoSnapshot):
+ * the workspace's status lane, whether it hides the lane, and the items in
+ * the Mac's storage order.
+ */
+export interface TodoSnapshot {
+  /** todo | working | needs-attention | review | done (cmux MobileTodoStatus). */
+  status: string;
+  statusHidden: boolean;
+  items: TodoItem[];
+}
+
+/** No snapshot: surfaces without one decode their todo to this. */
+export const NO_TODO: TodoSnapshot = { status: '', statusHidden: false, items: [] };
+
+/** One row of notification.list (the payload of ControlCommandCoordinator+Notification). */
+export interface NotificationItem {
+  id: string;
+  workspaceId: string;
+  surfaceId: string;
+  title: string;
+  subtitle: string;
+  body: string;
+  /** The Mac tab's title, when the notification carries one. */
+  tabTitle: string;
+  /** created_at is an ISO 8601 string on the wire, parsed to ms here. */
+  createdAtMs: number;
+  isRead: boolean;
 }
 
 export interface WorkspaceGroup {
@@ -264,7 +306,8 @@ function decodeTerminals(value: Object | null | undefined): WorkspaceTerminal[] 
 
 /**
  * The workspace's non-terminal surfaces, from surfaces[]. Terminals are left
- * out: terminals[] already lists them, with the id replay takes.
+ * out: terminals[] already lists them, with the id replay takes. A todo
+ * surface carries its checklist snapshot right on the surface record.
  */
 function decodeMacSurfaces(value: Object | null | undefined): WorkspaceSurface[] {
   const out: WorkspaceSurface[] = [];
@@ -276,11 +319,65 @@ function decodeMacSurfaces(value: Object | null | undefined): WorkspaceSurface[]
     const surface: WorkspaceSurface = {
       surfaceId: asString(s['surface_id']),
       kind: kind,
-      title: asString(s['title'])
+      title: asString(s['title']),
+      todo: decodeTodoSnapshot(s['todo'])
     };
     if (surface.surfaceId !== '') {
       out.push(surface);
     }
+  }
+  return out;
+}
+
+/** The checklist snapshot of a todo surface; surfaces without one decode to NO_TODO. */
+export function decodeTodoSnapshot(value: Object | null | undefined): TodoSnapshot | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  const rec = value as JsonRecord;
+  const items: TodoItem[] = [];
+  for (const it of recordList(rec['items'])) {
+    const item: TodoItem = {
+      id: asString(it['id']),
+      text: asString(it['text']),
+      state: asString(it['state']),
+      origin: asString(it['origin'])
+    };
+    items.push(item);
+  }
+  const snapshot: TodoSnapshot = {
+    status: asString(rec['status']),
+    statusHidden: asBool(rec['status_hidden']),
+    items: items
+  };
+  return snapshot;
+}
+
+/**
+ * notification.list's rows (ControlCommandCoordinator+Notification). The
+ * created_at is an ISO 8601 string, not the workspace list's epoch seconds;
+ * parsed to ms here for the day grouping and row times.
+ */
+export function decodeNotificationList(value: Object | null | undefined): NotificationItem[] {
+  const out: NotificationItem[] = [];
+  if (value === null || value === undefined) {
+    return out;
+  }
+  const rec = value as JsonRecord;
+  for (const n of recordList(rec['notifications'])) {
+    const parsed = new Date(asString(n['created_at'])).getTime();
+    const item: NotificationItem = {
+      id: asString(n['id']),
+      workspaceId: asString(n['workspace_id']),
+      surfaceId: asString(n['surface_id']),
+      title: asString(n['title']),
+      subtitle: asString(n['subtitle']),
+      body: asString(n['body']),
+      tabTitle: asString(n['tab_title']),
+      createdAtMs: Number.isNaN(parsed) ? 0 : parsed,
+      isRead: asBool(n['is_read'])
+    };
+    out.push(item);
   }
   return out;
 }
@@ -638,7 +735,7 @@ export function decodeEvent(rec: JsonRecord): CmuxEvent | null {
 // ---------------------------------------------------------------------------
 
 const READ_ONLY_METHODS: string[] = [
-  'mobile.host.status', 'mobile.workspace.list', 'feed.list', 'surface.read_text'
+  'mobile.host.status', 'mobile.workspace.list', 'feed.list', 'surface.read_text', 'notification.list'
 ];
 
 /**
