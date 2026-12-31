@@ -116,6 +116,8 @@ input {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  /* "已连接" stays whole; a long Mac name is what gives way. */
+  flex: none;
 }
 
 .host-name {
@@ -183,6 +185,9 @@ input {
   height: 34px;
   padding: 0 14px;
   border-radius: 10px;
+  /* Never squeezed onto two lines: the field beside it gives way. */
+  white-space: nowrap;
+  flex: none;
 }
 
 /* The read-only switch in the header: lit while the pairing only watches. */
