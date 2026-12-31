@@ -897,6 +897,14 @@ input {
   border-color: transparent;
 }
 
+/* The card's primary action keeps the accent even inside .btns, whose flat
+   rule above would otherwise win by order (the native card is the same). */
+.btns .btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
 .q-head {
   font-size: 13px;
   font-weight: 600;
