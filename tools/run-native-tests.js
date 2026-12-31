@@ -153,8 +153,12 @@ function decodeCapture(outDir) {
     const m = new GridModel();
     const first = m.apply(a);
     const second = m.apply(protocol.decodeReplay(r.result));
-    const limited = !r.params || !r.params.max_scrollback_rows ? 0 : a.scrollbackRows;
-    say(equal && overflow === 0 && first === ApplyResult.Changed && second === ApplyResult.Unchanged && limited === 0,
+    // A replay brings back no more history than it asked for: max_scrollback_rows
+    // caps the scrollback rows (0 = the screen only); without it the terminal's
+    // whole history may come.
+    const maxRows = r.params && Number.isFinite(r.params.max_scrollback_rows) ? r.params.max_scrollback_rows : a.historyRows;
+    const within = a.scrollbackRows <= maxRows;
+    say(equal && overflow === 0 && first === ApplyResult.Changed && second === ApplyResult.Unchanged && within,
       'replay ' + title + ': ' + a.columns + 'x' + a.rows + ', ' + a.rowSpans.length + ' spans (' + overflow + ' outside), ' + a.styles.length + ' styles, ' + a.scrollbackRows + ' scrollback rows; ArkTS and web agree; GridModel ' + first + ' then ' + second);
   }
 
