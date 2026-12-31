@@ -6,7 +6,7 @@
 
 ## 0. 前置条件
 
-- [ ] Mac 上的网关是 **v0.2.0 或更新**：`cmux-harmony-gateway status` 显示版本。不是就重跑安装脚本再重启网关（见 Release 说明）。
+- [ ] Mac 上的网关是 **v0.3.0 或更新**：`cmux-harmony-gateway status` 显示版本。不是就重跑安装脚本再重启网关（见 Release 说明）。网页版是编译进网关的：v0.2.0 里没有分组列表、对齐 iOS 版的那批功能和提问回复形状的修复（2.12），拿它测网页版测到的是旧代码；原生 App 不依赖网关版本。
 - [ ] cmux：设置 → Automation → Socket control mode = **Automation mode**。
 - [ ] 这台电脑与 Mac 在同一局域网；手机（或模拟器）也能到达 Mac。
 - [ ] 先跑只读探针，确认链路和形状：`CMUX_HARMONY_HOST=<mac> CMUX_HARMONY_PORT=9477 CMUX_HARMONY_TOKEN=<令牌> node tools/live-probe.js --seconds 15 --capture /tmp/capture.json --scrollback 600`，结尾必须是 `no problems`。`--scrollback 600` 顺手抓一帧"屏幕上方最新 600 行"的回看帧（纯只读），记下它报的字节数与 Mac 侧耗时，给以后的「回看历史」用。把 capture 过一遍原生解码器：`node tools/run-native-tests.js --capture /tmp/capture.json`。**capture 含真实终端内容，看完即删。**

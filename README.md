@@ -124,7 +124,7 @@ node tools/run-native-tests.js --capture /tmp/capture.json  # 原生 App 的 Ark
 **原生 App**（需要 DevEco Studio 26.0.1，并设置 `DEVECO_CLI_STUDIO_PATH` 为它的安装目录）：
 
 ```sh
-scripts/ci.sh            # 网关测试 + 原生 App 编译 + 49 个单元测试 + 签名安装包
+scripts/ci.sh            # 网关测试 + 原生 App 编译 + 75 个单元测试 + 签名安装包
 scripts/ci.sh device     # 以上，再装到连着的手机上并启动、截图、抓日志
 scripts/ci.sh emulator   # 以上，在鸿蒙 7.0 模拟器上（首次会下载系统镜像）
 ```
