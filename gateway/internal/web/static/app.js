@@ -123,6 +123,12 @@
     notifMarkAllMessage: '把 Mac 上所有通知都标为已读。',
     notifMarkAll: '全部已读',
     notifMarkRead: '标为已读',
+    more: '更多',
+    revisePlaceholder: '修改意见（退回给 agent 的原因）',
+    reviseSubmit: '退回修改',
+    fontHud: '字号 %d',
+    fontReset: '恢复默认',
+    wsLoading: '正在加载…',
     notifDismiss: '忽略',
     notifToday: '今天',
     notifYesterday: '昨天',
@@ -298,6 +304,8 @@
     notifications: [],
     notificationsLoaded: false,
     notifUnreadOnly: false,
+    /** False until the first workspace list answer arrived: loading and empty look different. */
+    workspacesLoaded: false,
     screen: 'pair',
     opened: { workspaceId: '', surfaceId: '', title: '', macSurfaceId: '' },
     fitWidth: lsGet(LS.fit) !== '0',
@@ -313,6 +321,7 @@
     /** feed item id -> one draft per question: { optionIds, customText }, like the native card */
     drafts: new Map(),
     expanded: new Set(), // feed item ids whose tool input is shown in full
+    feedOverflow: new Set(), // feed item ids whose stronger-mode row is revealed
     refreshedAt: 0 // when the last full refresh started; see conn.onUpstream
   };
 
@@ -742,6 +751,7 @@
       const list = P.decodeWorkspaceList(res.result);
       state.workspaces = list.workspaces;
       state.groups = list.groups;
+      state.workspacesLoaded = true;
       seedCollapsed(list.groups);
       rebuildSections();
       if (list.hostStatus !== null) {
@@ -1344,6 +1354,7 @@
       lsSet(LS.font, String(state.fontSize));
       term.loading = true;
       term.poller.kick();
+      showFontHud();
       return;
     }
     if (state.fitWidth) {
@@ -1355,6 +1366,35 @@
     state.fontSize = Math.max(MIN_FONT, Math.min(MAX_FONT, state.fontSize + delta));
     lsSet(LS.font, String(state.fontSize));
     lsSet(LS.fit, '0');
+    relayoutTerminal();
+    showFontHud();
+  }
+
+  /**
+   * The centered "字号 N" reading with a way back to the default, as the
+   * native app shows for a pinch or the A± buttons; fades after 1.6 s.
+   */
+  let fontHudTimer = -1;
+  function showFontHud() {
+    $('font-hud-text').textContent = TEXT.fontHud.replace('%d', String(state.fontSize));
+    $('font-hud').classList.remove('hidden');
+    if (fontHudTimer !== -1) {
+      clearTimeout(fontHudTimer);
+    }
+    fontHudTimer = setTimeout(() => {
+      $('font-hud').classList.add('hidden');
+      fontHudTimer = -1;
+    }, 1600);
+  }
+
+  /** Back to the display the app ships with (the HUD's 恢复默认). */
+  function resetFont() {
+    state.fontSize = 13;
+    state.fitWidth = true;
+    lsSet(LS.font, String(state.fontSize));
+    lsSet(LS.fit, '1');
+    $('fit-toggle').checked = true;
+    $('font-hud').classList.add('hidden');
     relayoutTerminal();
   }
 
@@ -1480,7 +1520,10 @@
   function renderWorkspaces() {
     const list = $('workspace-list');
     list.textContent = '';
-    $('ws-empty').classList.toggle('hidden', state.workspaces.length > 0);
+    // The first answer not in yet: loading, not empty — they look the same
+    // otherwise (the official app distinguishes them too).
+    $('ws-empty').classList.toggle('hidden', state.workspacesLoaded && state.workspaces.length > 0);
+    $('ws-empty').textContent = state.workspacesLoaded ? '还没有工作区' : TEXT.wsLoading;
     // The query or the unread filter hid every row. A filter that hides
     // everything offers the way back; a query that matches nothing only says
     // so, as "show all" would not help it.
@@ -2126,12 +2169,25 @@
         toggle.dataset.act = 'expand';
         card.appendChild(toggle);
       }
+      // 允许一次 is the primary action; 始终允许 and 拒绝 stay flat; the
+      // stronger grants (全部允许, bypass) hide behind 更多, like the native
+      // card's overflow menu.
       const btns = el('div', 'btns');
-      btns.appendChild(modeButton(TEXT.modes.once, 'once', false));
+      const once = modeButton(TEXT.modes.once, 'once', false);
+      once.classList.add('primary');
+      btns.appendChild(once);
       btns.appendChild(modeButton(TEXT.modes.always, 'always', false));
-      btns.appendChild(modeButton(TEXT.modes.all, 'all', false));
       btns.appendChild(modeButton(TEXT.modes.deny, 'deny', true));
+      const more = el('button', 'btn', TEXT.more);
+      more.type = 'button';
+      more.dataset.act = 'overflow';
+      more.disabled = state.readOnly;
+      btns.appendChild(more);
       card.appendChild(btns);
+      const extra = el('div', 'btns overflow' + (state.feedOverflow.has(item.id) ? '' : ' hidden'));
+      extra.appendChild(modeButton(TEXT.modes.all, 'all', false));
+      extra.appendChild(modeButton(TEXT.modes.bypassPermissions, 'bypass', false));
+      card.appendChild(extra);
     } else if (item.kind === P.FEED_KIND.QUESTION) {
       // One draft per question, like the native card and the Mac's own: picking an
       // option or typing a custom answer, never both for the same question.
@@ -2187,13 +2243,43 @@
       if (item.planSummary !== '') {
         card.appendChild(el('div', 'q-prompt', item.planSummary));
       }
+      // The agent's default mode is the primary action; the other modes and
+      // 拒绝 hide behind 更多, like the native card. 修改意见 sends `manual`
+      // with the typed text as its feedback (the Mac shows it as the block
+      // reason), so it keeps its own input under the buttons.
+      const planModes = ['ultraplan', 'bypassPermissions', 'autoAccept', 'manual'];
+      const def = planModes.indexOf(item.defaultMode) >= 0 ? item.defaultMode : 'manual';
       const btns = el('div', 'btns');
-      btns.appendChild(modeButton(TEXT.modes.ultraplan, 'ultraplan', false));
-      btns.appendChild(modeButton(TEXT.modes.bypassPermissions, 'bypassPermissions', false));
-      btns.appendChild(modeButton(TEXT.modes.autoAccept, 'autoAccept', false));
-      btns.appendChild(modeButton(TEXT.modes.manual, 'manual', false));
-      btns.appendChild(modeButton(TEXT.modes.deny, 'deny', true));
+      const primary = modeButton(TEXT.modes[def], def, false);
+      primary.classList.add('primary');
+      btns.appendChild(primary);
+      const more = el('button', 'btn', TEXT.more);
+      more.type = 'button';
+      more.dataset.act = 'overflow';
+      more.disabled = state.readOnly;
+      btns.appendChild(more);
       card.appendChild(btns);
+      const extra = el('div', 'btns overflow' + (state.feedOverflow.has(item.id) ? '' : ' hidden'));
+      for (const m of planModes) {
+        if (m !== def) {
+          extra.appendChild(modeButton(TEXT.modes[m], m, false));
+        }
+      }
+      extra.appendChild(modeButton(TEXT.modes.deny, 'deny', true));
+      card.appendChild(extra);
+      const revise = el('div', 'btns revise');
+      const input = el('input', 'input revise-input');
+      input.type = 'text';
+      input.autocomplete = 'off';
+      input.placeholder = TEXT.revisePlaceholder;
+      input.disabled = state.readOnly;
+      const send = el('button', 'btn', TEXT.reviseSubmit);
+      send.type = 'button';
+      send.dataset.act = 'revise';
+      send.disabled = state.readOnly;
+      revise.appendChild(input);
+      revise.appendChild(send);
+      card.appendChild(revise);
     }
     return card;
   }
@@ -2720,6 +2806,23 @@
     } else if (act === 'opt') {
       pickOption(item, Number(target.dataset.q), target.dataset.opt);
       renderFeed();
+    } else if (act === 'overflow') {
+      // The card's hidden row of stronger modes; state-driven so the feed
+      // poller's rebuilds keep it open.
+      if (state.feedOverflow.has(item.id)) {
+        state.feedOverflow.delete(item.id);
+      } else {
+        state.feedOverflow.add(item.id);
+      }
+      renderFeed();
+    } else if (act === 'revise') {
+      // 修改意见 = manual with the typed text as feedback (a non-empty
+      // feedback is the block reason on the Mac).
+      const input = card.querySelector('.revise-input');
+      const feedback = input !== null ? input.value.trim() : '';
+      if (feedback !== '') {
+        reply(item, 'manual', feedback);
+      }
     } else if (act === 'submit') {
       submitQuestion(item);
     }
@@ -3322,6 +3425,7 @@
     });
     $('font-minus').addEventListener('click', () => stepFont(-1));
     $('font-plus').addEventListener('click', () => stepFont(1));
+    $('font-reset').addEventListener('click', resetFont);
     $('fit-toggle').addEventListener('change', (ev) => {
       state.fitWidth = ev.target.checked;
       lsSet(LS.fit, state.fitWidth ? '1' : '0');
