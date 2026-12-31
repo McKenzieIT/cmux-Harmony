@@ -31,14 +31,19 @@ const TOGGLE_WIDTH: number = 20;
  * the usual hint when it has no terminal), tapping the arrow collapses the
  * group on this phone. The name is bold while the anchor is the Mac's
  * selection; the badge is the anchor's own unread when expanded and the whole
- * group's when collapsed.
+ * group's when collapsed. The ⋯ opens the group's menu (pin, rename, new
+ * workspace in it, ungroup, delete) and the anchor workspace's own actions.
  */
 @ComponentV2
 export struct GroupHeader {
   @Param section: WorkspaceSection = EMPTY_SECTION;
+  /** Whether the ⋯ menu is offered (the group can be managed on the Mac); the parent decides. */
+  @Param menuEnabled: boolean = false;
   @Event onOpen: () => void = (): void => {
   };
   @Event onToggle: () => void = (): void => {
+  };
+  @Event onMenu: () => void = (): void => {
   };
 
   private name(): string {
@@ -111,6 +116,19 @@ export struct GroupHeader {
           .constraintSize({ minWidth: 18 })
           .padding({ left: 5, right: 5 })
           .textAlign(TextAlign.Center)
+      }
+      if (this.menuEnabled) {
+        Text('⋯')
+          .fontSize(18)
+          .fontColor($r('app.color.text_secondary'))
+          .width(32)
+          .height(32)
+          .textAlign(TextAlign.Center)
+          .borderRadius(8)
+          .accessibilityText(RES.string('group_menu'))
+          .onClick(() => {
+            this.onMenu();
+          })
       }
       Text('›')
         .fontSize(22)

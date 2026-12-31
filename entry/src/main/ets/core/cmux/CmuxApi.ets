@@ -86,6 +86,30 @@ interface SurfaceFocusParams {
   surface_id: string;
 }
 
+interface GroupIdParams {
+  group_id: string;
+}
+
+interface GroupRenameParams {
+  group_id: string;
+  name: string;
+}
+
+interface GroupDeleteParams {
+  group_id: string;
+  close_workspaces: boolean;
+}
+
+interface GroupMemberParams {
+  group_id: string;
+  workspace_id: string;
+}
+
+interface GroupCreateParams {
+  name: string;
+  child_workspace_ids: string[];
+}
+
 /**
  * Typed wrappers for the cmux control-socket methods this app uses. Everything
  * goes through the gateway, which relays to the Mac untouched.
@@ -239,5 +263,65 @@ export class CmuxApi {
   focusSurface(workspaceId: string, surfaceId: string): Promise<RpcResult> {
     const params: SurfaceFocusParams = { workspace_id: workspaceId, surface_id: surfaceId };
     return this.conn.request('surface.focus', params);
+  }
+
+  // workspace.group.* (cmux v0.65.2.2 ControlCommandCoordinator+WorkspaceGroup):
+  // the fine-grained verbs the local socket has in place of the official
+  // channel's aggregated workspace.group.action.
+
+  groupRename(groupId: string, name: string): Promise<RpcResult> {
+    const params: GroupRenameParams = { group_id: groupId, name: name };
+    return this.conn.request('workspace.group.rename', params);
+  }
+
+  /** pin and unpin share one verb body with a flag. */
+  groupSetPinned(groupId: string, pinned: boolean): Promise<RpcResult> {
+    const params: GroupIdParams = { group_id: groupId };
+    return this.conn.request(pinned ? 'workspace.group.pin' : 'workspace.group.unpin', params);
+  }
+
+  /** A new workspace inside the group; the answer carries its workspace_id. */
+  groupNewWorkspace(groupId: string): Promise<RpcResult> {
+    const params: GroupIdParams = { group_id: groupId };
+    return this.conn.request('workspace.group.new_workspace', params);
+  }
+
+  /** Dissolves the group and keeps its workspaces (the official app's "Ungroup"). */
+  groupUngroup(groupId: string): Promise<RpcResult> {
+    const params: GroupIdParams = { group_id: groupId };
+    return this.conn.request('workspace.group.ungroup', params);
+  }
+
+  /**
+   * Deletes the group and closes its workspaces. close_workspaces has to be
+   * explicit: without it the local socket's delete only dissolves the group.
+   */
+  groupDelete(groupId: string): Promise<RpcResult> {
+    const params: GroupDeleteParams = { group_id: groupId, close_workspaces: true };
+    return this.conn.request('workspace.group.delete', params);
+  }
+
+  /** Adds a workspace to a group (its anchor cannot be moved). */
+  groupAdd(groupId: string, workspaceId: string): Promise<RpcResult> {
+    const params: GroupMemberParams = { group_id: groupId, workspace_id: workspaceId };
+    return this.conn.request('workspace.group.add', params);
+  }
+
+  /** Takes a workspace out of its group. */
+  groupRemove(workspaceId: string): Promise<RpcResult> {
+    const params: WorkspaceIdParams = { workspace_id: workspaceId };
+    return this.conn.request('workspace.group.remove', params);
+  }
+
+  /** Makes a member the group's anchor (the workspace its header stands for). */
+  groupSetAnchor(groupId: string, workspaceId: string): Promise<RpcResult> {
+    const params: GroupMemberParams = { group_id: groupId, workspace_id: workspaceId };
+    return this.conn.request('workspace.group.set_anchor', params);
+  }
+
+  /** Creates a group from existing workspaces; its first child becomes the anchor. */
+  groupCreate(name: string, childWorkspaceIds: string[]): Promise<RpcResult> {
+    const params: GroupCreateParams = { name: name, child_workspace_ids: childWorkspaceIds };
+    return this.conn.request('workspace.group.create', params);
   }
 }

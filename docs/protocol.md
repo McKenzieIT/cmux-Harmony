@@ -124,15 +124,31 @@
 
 官方版的「以文本查看」读的是手机本地的 libghostty 表面（含回滚），我们只读屏幕内容；要带历史时再传 `scrollback` / `lines`（代价见上面 replay 一节的实测）。
 
-### `workspace.group.*`（本地接口有，本项目尚未使用）
+### `workspace.group.*`（分组管理）
 
 分组管理在本地接口上是一组细粒度动词——coordinator `handleWorkspaceGroup` 的真实分发（v0.65.2.2，`Packages/macOS/CmuxControlSocket/.../ControlCommandCoordinator+WorkspaceGroup.swift:15-49`、`Removal.swift:5-107`）：
 
 `workspace.group.list / create / rename / collapse / expand / pin / unpin / ungroup / delete / add / remove / set_anchor / new_workspace / set_color / set_icon / move / focus`
 
-只有 `delete` 的可选参数 `close_workspaces`（会关掉成员工作区）核实过；其余方法的参数形状尚未逐项核对。**官方 iOS 版用的聚合动词 `workspace.group.action` 在本地 socket 上不存在**（`method_not_found`），`workspace.move` 也不存在；`workspace.action` 的合法动作里没有分组动作；裸 `workspace.list` 不带 `groups`（`Sources/TerminalController.swift:15571-15576, 3676`）。未核实：经远程 relay 改写路径是否有额外别名。客户端的分组管理（重命名 / pin / 解组 / 删除 / 加减成员 / 移动 / 组内新建 / 改锚点 / collapse·expand）不在当前范围内，真实 Mac 的连接测试之后另起。
+客户端用了其中 9 个（能力 `workspace.groups.v1`，只读配对全都没有；每次变更后重拉 `mobile.workspace.list`，界面永远跟着 Mac 侧栏走）：
 
-来源：cmux v0.65.2.2 的 `Sources/TerminalController+WorkspaceCreate.swift`、`ControlCommandCoordinator+Workspace*.swift`、`TerminalController.swift` 的 v2 feed/input 处理函数，以及 `scripts/stress-cli-socket-api.py`（2026-12-29 第二次逐项核对，结果在仓库的 `research/write-method-shapes` 分支）。
+| 方法 | 参数 | 返回 | 备注 |
+|---|---|---|---|
+| `rename` | `{group_id, name}` | `{group_id, name}` | 组名；事件 `workspace.renamed` |
+| `pin` / `unpin` | `{group_id}` | `{group_id, is_pinned}` | 整组的置顶；Mac 侧栏把置顶的组排到置顶层 |
+| `create` | `{name, child_workspace_ids?, external_id?/idempotency_key?}` | `{group, created}` | 新建分组；第一个不是别的组锚点的 child 成为本组锚点；`external_id`/`idempotency_key` 相同则幂等返回 `{created: false}`；全部 child 都是别组锚点 → `invalid_state` |
+| `add` | `{group_id, workspace_id, placement?, reference_workspace_id?}` | `{group_id, workspace_id}` | 加成员；`placement` ∈ `afterCurrent`/`top`/`end`（缺省 = 末尾），`reference_workspace_id` 必须已是本组成员；目标已是别组锚点 → `invalid_state` |
+| `remove` | `{workspace_id}` | `{workspace_id}` | 从所在组移出（工作区保留、变未分组）；锚点不行——Mac 上等价于把顺序原样放回，会被拒（iOS 的移动菜单也不给锚点提供它） |
+| `set_anchor` | `{group_id, workspace_id}` | `{group_id, anchor_workspace_id}` | 改锚点；workspace 必须已是该组成员。iOS 界面没有这个动作，本地接口有、清单里有，客户端因此提供（行菜单「设为分组头」） |
+| `new_workspace` | `{group_id, placement?}` | `{group_id, workspace_id, workspace_ref}` | 在分组里新建工作区（无标题、家目录，与 `workspace.create` 的默认一致） |
+| `ungroup` | `{group_id, remove_generated_anchor?}` | `{group_id, operation: "dissolved", kept_workspace_count, removed_anchor_workspace_id?}` | **解散**：组本身消失，成员保留变未分组；`remove_generated_anchor` 且组是生成式、只剩生成锚点时，那个空壳工作区随组关闭；空且置顶的组 → `invalid_request` |
+| `delete` | `{group_id, close_workspaces?}` | 带 `close_workspaces: true`：`{group_id, operation: "closed_workspaces", closed_workspace_count}`；不带则等同 `ungroup` | 删除分组并在 Mac 上关闭全部成员工作区（两端界面都带确认） |
+
+界面没用的动词：`list`（客户端读 `mobile.workspace.list` 顺带的 `groups[]`，形状一致、多 `member_workspace_ids/refs`、`member_count`、`anchor_workspace_provenance` 与 `external_id`）、`collapse` / `expand`（`{group_id}` → `{group_id, is_collapsed}`——**手机端的折叠是本机状态，不回写**，见 architecture「本机折叠」）、`move`（`{group_id, to_index?/before_group_id?/after_group_id?}` 调整组在侧栏的次序）、`set_color`（`{group_id, hex}`，六位十六进制，`null` 清除）、`set_icon`（`{group_id, symbol}`）、`focus`（`{group_id}`，在 Mac 上选中该组锚点所在的工作区）。
+
+**官方 iOS 版用的聚合动词 `workspace.group.action` 在本地 socket 上不存在**（`method_not_found`），`workspace.move` 也不存在；`workspace.action` 的合法动作里没有分组动作；裸 `workspace.list` 不带 `groups`（`Sources/TerminalController.swift:15571-15576, 3676`）。错误码沿用通用的 `invalid_params` / `not_found`，状态冲突用 `invalid_state` / `invalid_request`。未核实：经远程 relay 改写路径是否有额外别名。
+
+来源：cmux v0.65.2.2 的 `Sources/TerminalController+WorkspaceCreate.swift`、`ControlCommandCoordinator+Workspace*.swift`、`TerminalController.swift` 的 v2 feed/input 处理函数，以及 `scripts/stress-cli-socket-api.py`（2026-12-29 第二次逐项核对，结果在仓库的 `research/write-method-shapes` 分支）。模拟 cmux 按同一形状实现（`gateway/internal/cmuxtest/demo_groups.go`，`TestDemoWorkspaceGroups` 钉住 17 个动词的参数与侧栏不变式）。
 
 ### `feed.list`
 `{"pending_only":true}` → `{"revision":Int,"items":[…]}`（新→旧，最多 200 条，再按帧字节预算截断）。`pending_only` 省略或为 `false` 时回**整条时间线**：已解决与过期的行也在，各带它被决定的内容（见下）。客户端两种都用：待办列表（角标、审批页的待办）带 `true`，完整时间线只在审批页打开时不带它拉（v0.65.2.2 `TerminalController+MobileFeed.swift` 的 `v2MobileFeedList`：`FeedCoordinator.snapshot(pendingOnly:)` 取 `store.pending` 或 `store.items`；遥测类条目——`sessionStart`、`toolUse`、成功的 `toolResult`、`userPrompt`——已在这一层滤掉，手机永远收不到）。`kind` 只有三种需要处理（驼峰拼写；2026-12-29 已对照 `TerminalController+MobileFeed.swift` 与 `FeedCoordinator.swift` 逐字段核对）：
@@ -173,7 +189,7 @@
 
 ## 4. 可用但尚未使用
 
-`workspace.move_to_window / reorder`、`workspace.action` 的其余动作（`set_description`、`set_color`、`move_up`…）、`workspace.group.*`（见上）、`workspace.todo.*`、`workspace.status.*`、`notification.list / mark_read / dismiss`、`mobile.terminal.scroll`（滚动 Mac 上的真实视口，不是取历史的方式）/ `viewport` / `mouse`。这些对应路线图里的阶段 4。
+`workspace.move_to_window / reorder`、`workspace.action` 的其余动作（`set_description`、`set_color`、`move_up`…）、`workspace.group` 的 `list / collapse / expand / move / set_color / set_icon / focus`（其余 9 个已在用，见上）、`workspace.todo.*`、`workspace.status.*`、`notification.list / mark_read / dismiss`、`mobile.terminal.scroll`（滚动 Mac 上的真实视口，不是取历史的方式）/ `viewport` / `mouse`。这些对应路线图里的阶段 4。
 
 ## 5. 版本与错误码
 

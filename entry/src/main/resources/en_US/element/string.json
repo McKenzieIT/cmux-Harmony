@@ -177,6 +177,23 @@
     { "name": "terminal_history", "value": "Scrollback" },
     { "name": "terminal_history_loading", "value": "Loading history…" },
     { "name": "terminal_history_end", "value": "No older history" },
-    { "name": "terminal_back_to_bottom", "value": "Back to bottom" }
+    { "name": "terminal_back_to_bottom", "value": "Back to bottom" },
+    { "name": "group_menu", "value": "Group menu" },
+    { "name": "group_pin", "value": "Pin Group" },
+    { "name": "group_unpin", "value": "Unpin Group" },
+    { "name": "group_rename", "value": "Rename Group" },
+    { "name": "group_new_workspace", "value": "New Workspace in Group" },
+    { "name": "group_ungroup", "value": "Ungroup (Keep Workspaces)" },
+    { "name": "group_delete", "value": "Delete Group (Close Workspaces)" },
+    { "name": "group_ungroup_title", "value": "Ungroup Group?" },
+    { "name": "group_ungroup_message", "value": "This will dissolve the group on your Mac and keep its workspaces." },
+    { "name": "group_delete_title", "value": "Delete Group?" },
+    { "name": "group_delete_message", "value": "This will delete the group and close its workspaces on your Mac." },
+    { "name": "group_anchor_actions", "value": "Header workspace: %s" },
+    { "name": "group_set_anchor", "value": "Make Group Header" },
+    { "name": "group_remove_from", "value": "Remove from Group" },
+    { "name": "group_move_to", "value": "Move to Group…" },
+    { "name": "group_new", "value": "New Group…" },
+    { "name": "group_name_hint", "value": "Group name (this workspace becomes its header)" }
   ]
 }

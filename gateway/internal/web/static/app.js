@@ -125,6 +125,24 @@
     searchEmpty: '没有匹配的工作区',
     unreadEmpty: '没有未读的工作区',
     showAll: '显示全部',
+    groupPin: '置顶分组',
+    groupUnpin: '取消置顶分组',
+    groupRename: '重命名分组',
+    groupNew: '新建分组',
+    groupNameHint: '分组名称（这个工作区会成为分组头）',
+    groupNewWs: '在分组中新建工作区',
+    groupUngroup: '解散分组（保留工作区）',
+    groupDelete: '删除分组（关闭工作区）',
+    groupUngroupTitle: '解散分组？',
+    groupUngroupMessage: '会在 Mac 上解散这个分组，保留其中的工作区。',
+    groupDeleteTitle: '删除分组？',
+    groupDeleteMessage: '会在 Mac 上删除这个分组并关闭其中的工作区。',
+    groupAnchor: '分组头的工作区：%s',
+    setAnchor: '设为分组头',
+    removeFromGroup: '从分组移出',
+    moveToGroup: '移到分组…',
+    markRead: '标为已读',
+    markUnread: '标为未读',
     feedTimelineEmpty: '还没有请求',
     feedLoading: '正在加载…',
     conclusions: {
@@ -314,6 +332,30 @@
 
   function canManageWorkspaces() {
     return !state.readOnly && (canWorkspaceAction() || canCloseWorkspace());
+  }
+
+  /** Groups can be managed on the Mac (workspace.groups.v1): the official app's "supportsGroupActions". */
+  function canGroupActions() {
+    return !state.readOnly && hostCapabilities().indexOf('workspace.groups.v1') >= 0;
+  }
+
+  /** The group a row belongs to, by the projection's rule. */
+  function groupOf(ws) {
+    return P.groupOfWorkspace(ws, state.groups);
+  }
+
+  /** Whether a row is the anchor its group's header stands for; those cannot move. */
+  function isAnchor(ws) {
+    return state.groups.some((g) => !g.isEmpty && g.anchorWorkspaceId === ws.id);
+  }
+
+  /**
+   * The groups a workspace could move to, in the Mac's order: every group on
+   * the Mac except its own — empty ones too, or the phone could never give a
+   * group its first member (MobileWorkspaceGroupMoveMenu filters by Mac only).
+   */
+  function moveTargets(ws) {
+    return state.groups.filter((g) => g.id !== '' && g.id !== ws.groupId && g.anchorWorkspaceId !== ws.id);
   }
 
   /**
@@ -1448,6 +1490,9 @@
     if (s.unreadCount > 0) {
       line.appendChild(el('span', 'unread', s.unreadCount > 99 ? '99+' : String(s.unreadCount)));
     }
+    if (canGroupActions()) {
+      line.appendChild(el('button', 'ws-menu', '⋯'));
+    }
     line.appendChild(el('span', 'chev', '›'));
     return line;
   }
@@ -1850,6 +1895,15 @@
   function openSheet(ws) {
     menuId = ws.id;
     $('ws-sheet-title').textContent = ws.title !== '' ? ws.title : ws.currentDirectory;
+    // The group actions: a member can become the group's header and can leave; an
+    // anchor is its group's head and stays, anything else can join another group.
+    const group = groupOf(ws);
+    const groups = canGroupActions();
+    $('ws-set-anchor').classList.toggle('hidden', !groups || group === null || isAnchor(ws));
+    // iOS does not offer "remove from group" on an anchor: moving it out would
+    // leave its order unchanged, so the Mac rejects it anyway.
+    $('ws-ungroup').classList.toggle('hidden', !groups || group === null || isAnchor(ws));
+    $('ws-move').classList.toggle('hidden', !groups || isAnchor(ws));
     $('ws-pin').textContent = ws.isPinned ? TEXT.unpin : TEXT.pin;
     $('ws-pin').classList.toggle('hidden', !canWorkspaceAction());
     $('ws-rename').classList.toggle('hidden', !canRenameWorkspace());
@@ -1864,6 +1918,70 @@
 
   function sheetWorkspace() {
     return state.workspaces.find((w) => w.id === menuId) || null;
+  }
+
+  // ---------------------------------------------------------------- groups
+  // The group verbs of the local socket stand in for the official channel's
+  // aggregated workspace.group.action; every change is followed by a fresh list.
+
+  let groupMenuId = '';
+  let moveId = '';
+  let dialogGroupId = '';
+
+  function groupById(id) {
+    return state.groups.find((g) => g.id === id) || null;
+  }
+
+  /**
+   * A group's menu, shaped like the official app's header menu: pin, rename,
+   * a new workspace in it, ungroup (keep the workspaces) and delete (close
+   * them), the last two behind a confirmation; a pinned group cannot be
+   * ungrouped. Below, the anchor workspace's own actions, since the header is
+   * its line and it has no row of its own.
+   */
+  function openGroupSheet(g) {
+    groupMenuId = g.id;
+    $('group-sheet-title').textContent = g.name;
+    $('group-pin').textContent = g.isPinned ? TEXT.groupUnpin : TEXT.groupPin;
+    $('group-ungroup').classList.toggle('hidden', g.isPinned);
+    const anchor = state.workspaces.find((w) => w.id === g.anchorWorkspaceId) || null;
+    const hasAnchorActions = anchor !== null && (canWorkspaceAction() || canRenameWorkspace() || canCloseWorkspace());
+    $('group-anchor-heading').classList.toggle('hidden', !hasAnchorActions);
+    if (anchor !== null) {
+      $('group-anchor-heading').textContent = TEXT.groupAnchor.replace('%s', anchor.title !== '' ? anchor.title : anchor.currentDirectory);
+    }
+    $('group-anchor-read').classList.toggle('hidden', anchor === null || !canWorkspaceAction());
+    $('group-anchor-read').textContent = anchor !== null && anchor.unreadCount > 0 ? TEXT.markRead : TEXT.markUnread;
+    $('group-anchor-pin').classList.toggle('hidden', anchor === null || !canWorkspaceAction());
+    $('group-anchor-pin').textContent = anchor !== null && anchor.isPinned ? TEXT.unpin : TEXT.pin;
+    $('group-anchor-rename').classList.toggle('hidden', anchor === null || !canRenameWorkspace());
+    $('group-anchor-close').classList.toggle('hidden', anchor === null || !canCloseWorkspace());
+    $('group-sheet').classList.remove('hidden');
+  }
+
+  function closeGroupSheet() {
+    $('group-sheet').classList.add('hidden');
+    groupMenuId = '';
+  }
+
+  /** Where to move a workspace: one line per group it can join, or a new group starting with it. */
+  function openMoveSheet(ws) {
+    moveId = ws.id;
+    $('move-sheet-title').textContent = ws.title !== '' ? ws.title : ws.currentDirectory;
+    const list = $('move-list');
+    list.textContent = '';
+    for (const g of moveTargets(ws)) {
+      const b = el('button', 'btn sheet-btn', g.name);
+      b.type = 'button';
+      b.dataset.group = g.id;
+      list.appendChild(b);
+    }
+    $('move-sheet').classList.remove('hidden');
+  }
+
+  function closeMoveSheet() {
+    $('move-sheet').classList.add('hidden');
+    moveId = '';
   }
 
   let dialogMode = '';
@@ -1892,12 +2010,38 @@
       input.placeholder = TEXT.nameHint;
       input.classList.remove('hidden');
       message.classList.add('hidden');
+    } else if (mode === 'rename-group') {
+      const g = groupById(dialogGroupId);
+      title.textContent = TEXT.groupRename;
+      ok.textContent = TEXT.ok;
+      input.value = g !== null ? g.name : '';
+      input.placeholder = TEXT.nameHint;
+      input.classList.remove('hidden');
+      message.classList.add('hidden');
+    } else if (mode === 'new-group') {
+      title.textContent = TEXT.groupNew;
+      ok.textContent = TEXT.create;
+      input.value = '';
+      input.placeholder = TEXT.groupNameHint;
+      input.classList.remove('hidden');
+      message.classList.add('hidden');
     } else {
       const ws = state.workspaces.find((w) => w.id === wsId);
-      title.textContent = ws !== undefined && ws.title !== '' ? ws.title : TEXT.close;
-      ok.textContent = TEXT.close;
+      const g = groupById(dialogGroupId);
+      if (mode === 'confirm-ungroup') {
+        title.textContent = TEXT.groupUngroupTitle;
+        ok.textContent = TEXT.groupUngroup;
+        message.textContent = TEXT.groupUngroupMessage;
+      } else if (mode === 'confirm-delete-group') {
+        title.textContent = TEXT.groupDeleteTitle;
+        ok.textContent = TEXT.groupDelete;
+        message.textContent = TEXT.groupDeleteMessage;
+      } else {
+        title.textContent = ws !== undefined && ws.title !== '' ? ws.title : TEXT.close;
+        ok.textContent = TEXT.close;
+        message.textContent = TEXT.closeConfirm;
+      }
       input.classList.add('hidden');
-      message.textContent = TEXT.closeConfirm;
       message.classList.remove('hidden');
     }
     $('ws-dialog').classList.remove('hidden');
@@ -1930,6 +2074,32 @@
       const wsId = dialogWsId;
       closeDialog();
       await workspaceRequest('workspace.rename', { workspace_id: wsId, title: title });
+    } else if (dialogMode === 'rename-group') {
+      if (title === '') {
+        dialogError(TEXT.nameRequired);
+        return;
+      }
+      const groupId = dialogGroupId;
+      closeDialog();
+      await workspaceRequest('workspace.group.rename', { group_id: groupId, name: title });
+    } else if (dialogMode === 'new-group') {
+      if (title === '') {
+        dialogError(TEXT.nameRequired);
+        return;
+      }
+      // The group starts with this one workspace, which becomes its header.
+      const wsId = dialogWsId;
+      closeDialog();
+      await workspaceRequest('workspace.group.create', { name: title, child_workspace_ids: [wsId] });
+    } else if (dialogMode === 'confirm-ungroup') {
+      const groupId = dialogGroupId;
+      closeDialog();
+      await workspaceRequest('workspace.group.ungroup', { group_id: groupId });
+    } else if (dialogMode === 'confirm-delete-group') {
+      // close_workspaces has to be explicit: without it the local socket's delete only dissolves the group.
+      const groupId = dialogGroupId;
+      closeDialog();
+      await workspaceRequest('workspace.group.delete', { group_id: groupId, close_workspaces: true });
     } else {
       const wsId = dialogWsId;
       closeDialog();
@@ -2576,6 +2746,13 @@
       const menu = ev.target.closest('.ws-menu');
       if (menu !== null) {
         const menuRow = menu.closest('.ws');
+        if (menuRow.classList.contains('group')) {
+          const g = groupById(menuRow.dataset.groupId);
+          if (g !== null) {
+            openGroupSheet(g);
+          }
+          return;
+        }
         const target = state.workspaces.find((w) => w.id === menuRow.dataset.wsId);
         if (target !== undefined) {
           openSheet(target);
@@ -2645,12 +2822,124 @@
       }
       await workspaceRequest('workspace.action', { workspace_id: ws.id, action: ws.isPinned ? 'unpin' : 'pin' });
     });
+    $('ws-set-anchor').addEventListener('click', () => {
+      const ws = sheetWorkspace();
+      closeSheet();
+      const group = ws !== null ? groupOf(ws) : null;
+      if (ws !== null && group !== null) {
+        workspaceRequest('workspace.group.set_anchor', { group_id: group.id, workspace_id: ws.id });
+      }
+    });
+    $('ws-ungroup').addEventListener('click', () => {
+      const ws = sheetWorkspace();
+      closeSheet();
+      if (ws !== null) {
+        workspaceRequest('workspace.group.remove', { workspace_id: ws.id });
+      }
+    });
+    $('ws-move').addEventListener('click', () => {
+      const ws = sheetWorkspace();
+      closeSheet();
+      if (ws !== null) {
+        openMoveSheet(ws);
+      }
+    });
     $('ws-rename').addEventListener('click', () => {
       const ws = sheetWorkspace();
       closeSheet();
       if (ws !== null) {
         openDialog('rename', ws.id);
       }
+    });
+    // The group's menu.
+    const groupSheetG = () => groupById(groupMenuId);
+    const groupAnchor = () => {
+      const g = groupSheetG();
+      return g === null ? null : state.workspaces.find((w) => w.id === g.anchorWorkspaceId) || null;
+    };
+    $('group-sheet-cancel').addEventListener('click', closeGroupSheet);
+    $('group-sheet').addEventListener('click', (ev) => {
+      if (ev.target === $('group-sheet')) {
+        closeGroupSheet();
+      }
+    });
+    $('group-pin').addEventListener('click', () => {
+      const g = groupSheetG();
+      closeGroupSheet();
+      if (g !== null) {
+        workspaceRequest(g.isPinned ? 'workspace.group.unpin' : 'workspace.group.pin', { group_id: g.id });
+      }
+    });
+    $('group-rename').addEventListener('click', () => {
+      dialogGroupId = groupMenuId;
+      closeGroupSheet();
+      openDialog('rename-group', '');
+    });
+    $('group-new-ws').addEventListener('click', () => {
+      const g = groupSheetG();
+      closeGroupSheet();
+      if (g !== null) {
+        workspaceRequest('workspace.group.new_workspace', { group_id: g.id });
+      }
+    });
+    $('group-ungroup').addEventListener('click', () => {
+      dialogGroupId = groupMenuId;
+      closeGroupSheet();
+      openDialog('confirm-ungroup', '');
+    });
+    $('group-delete').addEventListener('click', () => {
+      dialogGroupId = groupMenuId;
+      closeGroupSheet();
+      openDialog('confirm-delete-group', '');
+    });
+    $('group-anchor-read').addEventListener('click', () => {
+      const a = groupAnchor();
+      closeGroupSheet();
+      if (a !== null) {
+        workspaceRequest('workspace.action', { workspace_id: a.id, action: a.unreadCount > 0 ? 'mark_read' : 'mark_unread' });
+      }
+    });
+    $('group-anchor-pin').addEventListener('click', () => {
+      const a = groupAnchor();
+      closeGroupSheet();
+      if (a !== null) {
+        workspaceRequest('workspace.action', { workspace_id: a.id, action: a.isPinned ? 'unpin' : 'pin' });
+      }
+    });
+    $('group-anchor-rename').addEventListener('click', () => {
+      const a = groupAnchor();
+      closeGroupSheet();
+      if (a !== null) {
+        openDialog('rename', a.id);
+      }
+    });
+    $('group-anchor-close').addEventListener('click', () => {
+      const a = groupAnchor();
+      closeGroupSheet();
+      if (a !== null) {
+        openDialog('confirm-close', a.id);
+      }
+    });
+    // Where to move a workspace.
+    $('move-cancel').addEventListener('click', closeMoveSheet);
+    $('move-sheet').addEventListener('click', (ev) => {
+      if (ev.target === $('move-sheet')) {
+        closeMoveSheet();
+      }
+    });
+    $('move-list').addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-group]');
+      if (b === null) {
+        return;
+      }
+      const wsId = moveId;
+      closeMoveSheet();
+      workspaceRequest('workspace.group.add', { group_id: b.dataset.group, workspace_id: wsId });
+    });
+    $('move-new').addEventListener('click', () => {
+      const wsId = moveId;
+      closeMoveSheet();
+      openDialog('new-group', wsId);
     });
     $('ws-close').addEventListener('click', () => {
       const ws = sheetWorkspace();

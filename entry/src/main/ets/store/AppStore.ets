@@ -41,6 +41,8 @@ export const CAP_WORKSPACE_ACTIONS: string = 'workspace.actions.v1';
 export const CAP_WORKSPACE_METADATA: string = 'workspace.metadata.v1';
 export const CAP_WORKSPACE_CLOSE: string = 'workspace.close.v1';
 export const CAP_SURFACE_FOCUS: string = 'surface.focus.v1';
+/** The workspace.group.* verbs (rename, pin, add, remove, ungroup, delete…). */
+export const CAP_WORKSPACE_GROUPS: string = 'workspace.groups.v1';
 
 /**
  * The single observable state of the app: pairing, connection, the workspace
@@ -140,7 +142,8 @@ export class AppStore {
   private refreshedAt: number = 0;
   /** The terminal last seen per workspace; reopening goes back to it (the official app does too). */
   private lastSurfaceByWorkspace: Map<string, string> = new Map<string, string>();
-  private groups: WorkspaceGroup[] = [];
+  /** The Mac's groups as last listed; the views read them to offer group actions. */
+  @Trace groups: WorkspaceGroup[] = [];
   /**
    * Which groups this phone keeps collapsed, by group id. Local state: the
    * Mac's is_collapsed seeds a group the first time it is seen, then this
@@ -205,6 +208,12 @@ export class AppStore {
   get canFocusSurface(): boolean {
     const host = this.host;
     return !this.readOnly && host !== null && host.capabilities.indexOf(CAP_SURFACE_FOCUS) >= 0;
+  }
+
+  /** Whether groups can be managed on the Mac (the official app's "supportsGroupActions"). */
+  get canGroupActions(): boolean {
+    const host = this.host;
+    return !this.readOnly && host !== null && host.capabilities.indexOf(CAP_WORKSPACE_GROUPS) >= 0;
   }
 
   get ready(): boolean {
@@ -645,6 +654,63 @@ export class AppStore {
       this.showToast(describeError(res));
     }
     return res.ok;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Groups (workspace.group.*): every change is followed by a fresh list.
+  // ---------------------------------------------------------------------------
+
+  private async groupChange(res: Promise<RpcResult>): Promise<boolean> {
+    const r = await res;
+    if (r.ok) {
+      this.workspacePoller.kick();
+    } else {
+      this.showToast(describeError(r));
+    }
+    return r.ok;
+  }
+
+  renameGroup(groupId: string, name: string): Promise<boolean> {
+    return this.groupChange(this.api.groupRename(groupId, name));
+  }
+
+  setGroupPinned(groupId: string, pinned: boolean): Promise<boolean> {
+    return this.groupChange(this.api.groupSetPinned(groupId, pinned));
+  }
+
+  /** A new workspace inside the group; the list refresh shows it as a member. */
+  newWorkspaceInGroup(groupId: string): Promise<boolean> {
+    return this.groupChange(this.api.groupNewWorkspace(groupId));
+  }
+
+  /** Dissolves the group and keeps its workspaces. */
+  ungroupGroup(groupId: string): Promise<boolean> {
+    return this.groupChange(this.api.groupUngroup(groupId));
+  }
+
+  /** Deletes the group and closes its workspaces. */
+  deleteGroup(groupId: string): Promise<boolean> {
+    return this.groupChange(this.api.groupDelete(groupId));
+  }
+
+  /** Moves a workspace into a group (an anchor cannot move: it is its group's head). */
+  moveWorkspaceToGroup(groupId: string, workspaceId: string): Promise<boolean> {
+    return this.groupChange(this.api.groupAdd(groupId, workspaceId));
+  }
+
+  /** Takes a workspace out of its group. */
+  removeWorkspaceFromGroup(workspaceId: string): Promise<boolean> {
+    return this.groupChange(this.api.groupRemove(workspaceId));
+  }
+
+  /** Makes a member the group's anchor. */
+  setGroupAnchor(groupId: string, workspaceId: string): Promise<boolean> {
+    return this.groupChange(this.api.groupSetAnchor(groupId, workspaceId));
+  }
+
+  /** Creates a group holding the given workspaces; its first one becomes the anchor. */
+  createGroup(name: string, childWorkspaceIds: string[]): Promise<boolean> {
+    return this.groupChange(this.api.groupCreate(name, childWorkspaceIds));
   }
 
   /** Sends text as a bracketed paste; with submit the agent gets a return key too. */

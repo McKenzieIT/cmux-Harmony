@@ -177,6 +177,23 @@
     { "name": "terminal_history", "value": "回看历史" },
     { "name": "terminal_history_loading", "value": "正在加载历史…" },
     { "name": "terminal_history_end", "value": "没有更早的历史了" },
-    { "name": "terminal_back_to_bottom", "value": "回到底部" }
+    { "name": "terminal_back_to_bottom", "value": "回到底部" },
+    { "name": "group_menu", "value": "分组菜单" },
+    { "name": "group_pin", "value": "置顶分组" },
+    { "name": "group_unpin", "value": "取消置顶分组" },
+    { "name": "group_rename", "value": "重命名分组" },
+    { "name": "group_new_workspace", "value": "在分组中新建工作区" },
+    { "name": "group_ungroup", "value": "解散分组（保留工作区）" },
+    { "name": "group_delete", "value": "删除分组（关闭工作区）" },
+    { "name": "group_ungroup_title", "value": "解散分组？" },
+    { "name": "group_ungroup_message", "value": "会在 Mac 上解散这个分组，保留其中的工作区。" },
+    { "name": "group_delete_title", "value": "删除分组？" },
+    { "name": "group_delete_message", "value": "会在 Mac 上删除这个分组并关闭其中的工作区。" },
+    { "name": "group_anchor_actions", "value": "分组头的工作区：%s" },
+    { "name": "group_set_anchor", "value": "设为分组头" },
+    { "name": "group_remove_from", "value": "从分组移出" },
+    { "name": "group_move_to", "value": "移到分组…" },
+    { "name": "group_new", "value": "新建分组…" },
+    { "name": "group_name_hint", "value": "分组名称（这个工作区会成为分组头）" }
   ]
 }

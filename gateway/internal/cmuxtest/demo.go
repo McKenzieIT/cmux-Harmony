@@ -153,6 +153,12 @@ type demoGroup struct {
 	icon       any
 	provenance string // generated | user | unknown
 	generated  bool   // anchor_workspace_is_generated
+	// color and iconSymbol are what workspace.group.set_color / set_icon set
+	// (nil when unset); the mobile list carries the icon, the group list both.
+	color      any
+	iconSymbol any
+	// externalID is what workspace.group.create takes to make a request idempotent.
+	externalID string
 }
 
 // The demo's groups in sidebar order, shaped like a real Mac's (checked
@@ -167,11 +173,11 @@ var demoGroupSpecs = []demoGroup{
 	{id: "grp-archive", name: "归档", icon: nil, provenance: "unknown"},
 }
 
-// demoGroupPinned tells whether a group is pinned in the sidebar.
-func demoGroupPinned(id string) bool {
-	for _, spec := range demoGroupSpecs {
-		if spec.id == id {
-			return spec.pinned
+// group tells whether a group is pinned in the sidebar. Call with the lock held.
+func (d *Demo) groupPinned(id string) bool {
+	for i := range d.groups {
+		if d.groups[i].id == id {
+			return d.groups[i].pinned
 		}
 	}
 	return false
@@ -179,9 +185,9 @@ func demoGroupPinned(id string) bool {
 
 // inPinnedTier tells whether a workspace is a pinned top-level row of the
 // sidebar: a pinned ungrouped workspace, or a member of a pinned group (a
-// member's pin follows its group).
-func inPinnedTier(ws *demoWorkspace) bool {
-	return ws.group == "" && ws.pinned || ws.group != "" && demoGroupPinned(ws.group)
+// member's pin follows its group). Call with the lock held.
+func (d *Demo) inPinnedTier(ws *demoWorkspace) bool {
+	return ws.group == "" && ws.pinned || ws.group != "" && d.groupPinned(ws.group)
 }
 
 // Demo is a fake cmux with realistic data: workspaces, terminal grids that
@@ -192,6 +198,7 @@ type Demo struct {
 
 	mu         sync.Mutex
 	workspaces []*demoWorkspace
+	groups     []demoGroup
 	terminals  map[string]*demoTerminal
 	feed       []demoFeedItem
 	selected   string
@@ -208,6 +215,8 @@ func NewDemo() *Demo {
 		Fake:      New(),
 		terminals: map[string]*demoTerminal{},
 		selected:  "ws-anchor-work",
+		// Each demo starts from the spec table; group management then works on its own copy.
+		groups: append([]demoGroup(nil), demoGroupSpecs...),
 	}
 	now := time.Now()
 	// The sidebar in order, pinned tier first: a pinned group with a generated
@@ -361,6 +370,10 @@ func NewDemo() *Demo {
 	d.On("workspace.close", d.closeWorkspace)
 	d.On("workspace.rename", d.renameWorkspace)
 	d.On("workspace.action", d.workspaceAction)
+	for _, verb := range []string{"list", "create", "rename", "collapse", "expand", "pin", "unpin", "ungroup", "delete",
+		"add", "remove", "set_anchor", "new_workspace", "set_color", "set_icon", "move", "focus"} {
+		d.On("workspace.group."+verb, d.workspaceGroup)
+	}
 	d.On("surface.split", d.splitSurface)
 	d.On("surface.read_text", d.readSurfaceText)
 	d.On("surface.focus", d.focusSurface)
@@ -585,8 +598,8 @@ func (d *Demo) workspaceList() map[string]any {
 // from the members, and an empty group's anchor a placeholder equal to the
 // group id that must not be used as a workspace id.
 func (d *Demo) groupsOf() []any {
-	out := make([]any, 0, len(demoGroupSpecs))
-	for _, spec := range demoGroupSpecs {
+	out := make([]any, 0, len(d.groups))
+	for _, spec := range d.orderedGroups() {
 		members := []string{}
 		for _, ws := range d.workspaces {
 			if ws.group == spec.id {
@@ -607,6 +620,46 @@ func (d *Demo) groupsOf() []any {
 			"member_workspace_ids": members, "anchor_workspace_provenance": spec.provenance,
 			"anchor_workspace_is_generated": spec.generated && len(members) > 0,
 		})
+	}
+	return out
+}
+
+// orderedGroups lists the groups the way the sidebar has them: each where its
+// first member stands among the workspaces; a group without members stays
+// where it was, behind the group that preceded it. Call with the lock held.
+func (d *Demo) orderedGroups() []demoGroup {
+	at := func(id string) int {
+		for i, ws := range d.workspaces {
+			if ws.group == id {
+				return i
+			}
+		}
+		return -1
+	}
+	type entry struct {
+		group demoGroup
+		pos   float64
+	}
+	entries := make([]entry, 0, len(d.groups))
+	last := -0.5
+	for _, g := range d.groups {
+		p := float64(at(g.id))
+		if at(g.id) < 0 {
+			p = last + 0.5
+		} else {
+			last = p
+		}
+		entries = append(entries, entry{g, p})
+	}
+	// Stable: equal positions keep their order.
+	for i := 1; i < len(entries); i++ {
+		for j := i; j > 0 && entries[j].pos < entries[j-1].pos; j-- {
+			entries[j], entries[j-1] = entries[j-1], entries[j]
+		}
+	}
+	out := make([]demoGroup, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.group)
 	}
 	return out
 }
@@ -1147,7 +1200,7 @@ func (d *Demo) moveToTier(ws *demoWorkspace) {
 	// Behind the pinned tier is also in front of the unpinned one.
 	at := len(rest)
 	for i, w := range rest {
-		if !inPinnedTier(w) {
+		if !d.inPinnedTier(w) {
 			at = i
 			break
 		}

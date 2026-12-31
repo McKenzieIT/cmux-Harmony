@@ -119,10 +119,39 @@
   <div id="ws-sheet" class="overlay hidden">
     <div class="sheet" role="menu">
       <div id="ws-sheet-title" class="sheet-title"></div>
+      <button id="ws-set-anchor" class="btn sheet-btn hidden">设为分组头</button>
+      <button id="ws-ungroup" class="btn sheet-btn hidden">从分组移出</button>
+      <button id="ws-move" class="btn sheet-btn hidden">移到分组…</button>
       <button id="ws-pin" class="btn sheet-btn">置顶</button>
       <button id="ws-rename" class="btn sheet-btn">重命名</button>
       <button id="ws-close" class="btn sheet-btn danger">关闭工作区</button>
       <button id="ws-sheet-cancel" class="btn sheet-btn">取消</button>
+    </div>
+  </div>
+  <!-- A group's menu, shaped like the official app's header menu; below it the anchor workspace's own actions. -->
+  <div id="group-sheet" class="overlay hidden">
+    <div class="sheet" role="menu">
+      <div id="group-sheet-title" class="sheet-title"></div>
+      <button id="group-pin" class="btn sheet-btn">置顶分组</button>
+      <button id="group-rename" class="btn sheet-btn">重命名分组</button>
+      <button id="group-new-ws" class="btn sheet-btn">在分组中新建工作区</button>
+      <button id="group-ungroup" class="btn sheet-btn danger">解散分组（保留工作区）</button>
+      <button id="group-delete" class="btn sheet-btn danger">删除分组（关闭工作区）</button>
+      <div id="group-anchor-heading" class="sheet-label hidden"></div>
+      <button id="group-anchor-read" class="btn sheet-btn hidden">标为已读</button>
+      <button id="group-anchor-pin" class="btn sheet-btn hidden">置顶</button>
+      <button id="group-anchor-rename" class="btn sheet-btn hidden">重命名</button>
+      <button id="group-anchor-close" class="btn sheet-btn danger hidden">关闭工作区</button>
+      <button id="group-sheet-cancel" class="btn sheet-btn">取消</button>
+    </div>
+  </div>
+  <!-- Where to move a workspace: one line per group it can join, or a new group starting with it. -->
+  <div id="move-sheet" class="overlay hidden">
+    <div class="sheet" role="menu">
+      <div id="move-sheet-title" class="sheet-title"></div>
+      <div id="move-list"></div>
+      <button id="move-new" class="btn sheet-btn">新建分组…</button>
+      <button id="move-cancel" class="btn sheet-btn">取消</button>
     </div>
   </div>
   <div id="ws-dialog" class="overlay hidden">
