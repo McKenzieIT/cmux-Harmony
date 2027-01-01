@@ -1,6 +1,5 @@
 import { display, MeasureOptions } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { Log } from '../common/Logger';
 import { PeriodicPoller } from '../core/Poller';
 import { ApplyResult, GridModel } from '../core/terminal/GridModel';
 import { HISTORY_MAX_ROWS, nextHistoryRows, ScrollbackModel } from '../core/terminal/ScrollbackModel';
@@ -76,6 +75,11 @@ export struct TerminalView {
   @Local draft: string = '';
   @Local cellW: number = 8;
   @Local cellH: number = 17;
+  /**
+   * The picture's size: the grid's width by all its rows (history included).
+   * The scroll view has this much room; the canvas over it is the viewport and
+   * draws only the rows in view (see draw), however far back the picture goes.
+   */
   @Local canvasW: number = 1;
   @Local canvasH: number = 1;
   /** Size of the terminal view; 0 until the Scroll has been laid out. */
@@ -362,7 +366,7 @@ export struct TerminalView {
     // While looking back, the canvas also holds the history rows above the screen.
     this.canvasH = ch * (this.history.isEmpty ? m.rows : this.history.rowCount);
     this.draw();
-    // The canvas taking its size lands the view at the top for a moment (the page
+    // The picture taking its size lands the view at the top for a moment (the page
     // opening, a switch to a taller terminal, a zoom): that is not the user
     // reaching it, so nothing is fetched for a moment.
     this.historySettleUntil = Date.now() + 400;
@@ -501,6 +505,8 @@ export struct TerminalView {
    * the rows that arrive with the picture and while it settles are not the user.
    */
   private onHistoryScroll(deltaY: number): void {
+    // The canvas follows the scroll view: what is in view changed.
+    this.draw();
     if (Date.now() < this.historySettleUntil) {
       return;
     }
@@ -545,16 +551,6 @@ export struct TerminalView {
       return this.canvasH - offset.yOffset <= viewH + this.cellH;
     } catch (e) {
       return true;
-    }
-  }
-
-  /**
-   * The canvas is expected to be exactly as large as the grid. If a container
-   * stretches it, the picture is scaled out of shape, so that is logged.
-   */
-  private checkCanvasSize(width: number, height: number): void {
-    if (Math.abs(width - this.canvasW) > 1 || Math.abs(height - this.canvasH) > 1) {
-      Log.warn('canvas laid out as ' + width + 'x' + height + ' instead of ' + this.canvasW + 'x' + this.canvasH);
     }
   }
 
@@ -613,10 +609,25 @@ export struct TerminalView {
     const fgDefault = m.foreground ?? FALLBACK_FG;
     const px = this.fontPx();
 
-    ctx.clearRect(0, 0, this.canvasW, this.canvasH);
+    // The canvas is the viewport: it shows the part of the picture the scroll
+    // view has in view, so a picture of thousands of rows costs one screen of
+    // drawing however far back it reaches.
+    let scrollX = 0;
+    let scrollY = 0;
+    try {
+      const at = this.scroller.currentOffset();
+      scrollX = at.xOffset;
+      scrollY = at.yOffset;
+    } catch (e) {
+      // Not bound to a scroll view yet: nothing is in view.
+      return;
+    }
+    const viewW = this.viewW;
+    const viewH = this.viewH;
+    ctx.clearRect(0, 0, viewW, viewH);
     ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, this.canvasW, this.canvasH);
-    if (columns <= 0 || rowCount <= 0) {
+    ctx.fillRect(0, 0, viewW, viewH);
+    if (columns <= 0 || rowCount <= 0 || viewW <= 0 || viewH <= 0) {
       return;
     }
     ctx.textBaseline = 'middle';
@@ -624,12 +635,18 @@ export struct TerminalView {
     ctx.globalAlpha = 1;
     this.currentFont = '';
 
-    for (let row = 0; row < rowCount; row++) {
+    // The rows in view, one more at each edge so a half row never shows a gap.
+    const first = Math.max(0, Math.floor(scrollY / ch) - 1);
+    const last = Math.min(rowCount, Math.ceil((scrollY + viewH) / ch) + 1);
+    // The grid sits EDGE_PAD in from the view's left edge (the scroll view's padding).
+    const originX = EDGE_PAD - scrollX;
+    const originY = -scrollY;
+    for (let row = first; row < last; row++) {
       const spans = h === null ? m.spansForRow(row) : h.rowAt(row).spans;
       if (spans.length === 0) {
         continue;
       }
-      const top = row * ch;
+      const top = originY + row * ch;
       const mid = top + ch / 2;
       for (const span of spans) {
         if (span.text.length === 0) {
@@ -643,7 +660,7 @@ export struct TerminalView {
         for (const c of clusters) {
           endCol = Math.max(endCol, c.column + c.width);
         }
-        const x0 = span.column * cw;
+        const x0 = originX + span.column * cw;
         const wSpan = (endCol - span.column) * cw;
 
         const style = h === null ? m.styleFor(span.styleId) : h.styleFor(span.styleId);
@@ -692,7 +709,7 @@ export struct TerminalView {
       const screenAt = h === null ? 0 : h.historyCount;
       ctx.fillStyle = fgDefault;
       ctx.globalAlpha = 0.45;
-      ctx.fillRect(cur.column * cw, (screenAt + cur.row) * ch, cw, ch);
+      ctx.fillRect(originX + cur.column * cw, originY + (screenAt + cur.row) * ch, cw, ch);
       ctx.globalAlpha = 1;
     }
   }
@@ -1650,18 +1667,13 @@ export struct TerminalView {
             }
           } else {
             Scroll(this.scroller) {
-                // Created once its size is known (1x1 is only the placeholder), so
-                // the canvas never has to grow from nothing.
-                if (this.canvasW > 1) {
-                  Canvas(this.ctx)
+                // Only the picture's extent, for the scroll view to scroll through;
+                // the canvas over it draws the rows in view. Blank takes exactly the
+                // size it is given, but only inside a Row, Column or Flex.
+                Column() {
+                  Blank()
                     .width(this.canvasW)
                     .height(this.canvasH)
-                    .onReady(() => {
-                      this.draw();
-                    })
-                    .onAreaChange((_oldValue: Area, newValue: Area) => {
-                      this.checkCanvasSize(Number(newValue.width), Number(newValue.height));
-                    })
                 }
               }
               .width('100%')
@@ -1704,6 +1716,8 @@ export struct TerminalView {
                   this.loading = true;
                   this.poller.kick();
                 }
+                // The canvas is the viewport: a view of another size is a canvas to fill again.
+                this.draw();
               })
               .gesture(
                 PinchGesture({ fingers: 2, distance: 1 })
@@ -1714,6 +1728,18 @@ export struct TerminalView {
                     this.onPinch(event.scale);
                   })
               )
+              if (this.canvasW > 1) {
+                // The viewport, over the scroll view: it draws what is in view (see
+                // draw) and takes no touches, so scrolling and pinching reach the
+                // scroll view beneath.
+                Canvas(this.ctx)
+                  .width('100%')
+                  .height('100%')
+                  .hitTestBehavior(HitTestMode.None)
+                  .onReady(() => {
+                    this.draw();
+                  })
+              }
               if (this.loading) {
                 Column({ space: 8 }) {
                   LoadingProgress().width(28).height(28)
