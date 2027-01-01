@@ -299,7 +299,9 @@ func (f *Fake) handle(conn net.Conn) {
 			case req.Method == "mobile.host.status":
 				reply(true, status, "", "")
 			default:
-				reply(true, map[string]any{"echo": req.Method, "params": req.Params}, "", "")
+				// The Mac refuses methods it does not know (TerminalController's
+				// mobile RPC dispatch), it does not echo them back.
+				reply(false, nil, "method_not_found", "Unknown mobile method "+req.Method)
 			}
 		}
 	}

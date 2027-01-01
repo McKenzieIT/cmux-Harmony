@@ -196,8 +196,7 @@ func (h *Hub) HandleLine(c *Client, line []byte) {
 		h.handleGateway(c, &req)
 		return
 	}
-	// Method only: parameters carry whatever the user types.
-	h.log.Debug("request", "method", req.Method, "remote", c.remote)
+	h.log.Debug("request", append(h.requestNote(req), "remote", c.remote)...)
 	if h.rpc == nil {
 		c.Send(cmux.ErrorFrame(req.ID, cmux.CodeUpstreamDown, "gateway is not linked to cmux"))
 		return
@@ -212,7 +211,57 @@ func (h *Hub) HandleLine(c *Client, line []byte) {
 		c.Send(cmux.ErrorFrame(req.ID, cmux.CodeShutdown, "%v", err))
 		return
 	}
-	go func() { c.Send(<-call.Reply) }()
+	go func() {
+		reply := <-call.Reply
+		h.log.Debug("reply", append(answerNote(req.Method, reply), "remote", c.remote)...)
+		c.Send(reply)
+	}()
+}
+
+// requestNote is what may be logged about a request's parameters: the method,
+// and for a look-back how far back it asked and whether it asked for a share in
+// the terminal's size. Anything else about the parameters stays unlogged.
+func (h *Hub) requestNote(req clientRequest) []any {
+	attrs := []any{"method", req.Method}
+	if req.Method == "mobile.terminal.replay" {
+		var p struct {
+			Anchor            string  `json:"anchor"`
+			MaxScrollbackRows float64 `json:"max_scrollback_rows"`
+			ClientID          string  `json:"client_id"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err == nil {
+			attrs = append(attrs,
+				"rows", int(p.MaxScrollbackRows),
+				"client_id", p.ClientID != "",
+				"anchor", p.Anchor)
+		}
+	}
+	return attrs
+}
+
+// answerNote is what may be logged about an answer: how big it was, how long
+// the Mac says the call took when it says, and the code when it refused. The
+// answer itself carries the terminal's text, so it is never logged.
+func answerNote(method string, reply []byte) []any {
+	attrs := []any{"method", method, "bytes", len(reply)}
+	var frame struct {
+		Error *struct {
+			Code string `json:"code"`
+		} `json:"error"`
+		Result struct {
+			HostElapsedMs *float64 `json:"host_elapsed_ms"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(reply, &frame); err != nil {
+		return attrs
+	}
+	if frame.Error != nil && frame.Error.Code != "" {
+		attrs = append(attrs, "code", frame.Error.Code)
+	}
+	if frame.Result.HostElapsedMs != nil {
+		attrs = append(attrs, "host_elapsed_ms", int(*frame.Result.HostElapsedMs))
+	}
+	return attrs
 }
 
 func (h *Hub) handleGateway(c *Client, req *clientRequest) {

@@ -70,6 +70,9 @@ func call(t *testing.T, r *RPC, method, origID string) string {
 func TestRPCRelaysAndRewritesID(t *testing.T) {
 	fake := cmuxtest.New()
 	defer fake.Close()
+	fake.On("mobile.workspace.list", func(req cmuxtest.Request, reply cmuxtest.ReplyFunc) {
+		reply(true, map[string]any{"echo": req.Method, "params": req.Params}, "", "")
+	})
 	r := startRPC(t, fake.Endpoint(), "")
 	waitConnected(t, r)
 

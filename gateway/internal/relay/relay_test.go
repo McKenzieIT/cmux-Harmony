@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -185,6 +186,15 @@ func TestHealthIsPublic(t *testing.T) {
 
 func TestHelloAndRelay(t *testing.T) {
 	h := startRelay(t)
+	h.fake.On("mobile.workspace.list", func(req cmuxtest.Request, reply cmuxtest.ReplyFunc) {
+		reply(true, map[string]any{"echo": req.Method, "params": req.Params}, "", "")
+	})
+	h.fake.On("workspace.rename", func(_ cmuxtest.Request, reply cmuxtest.ReplyFunc) {
+		reply(true, nil, "", "")
+	})
+	h.fake.On("mobile.terminal.input", func(_ cmuxtest.Request, reply cmuxtest.ReplyFunc) {
+		reply(true, nil, "", "")
+	})
 	ws := dialOK(t, h)
 	hello := read(t, ws)
 	if hello["type"] != "gateway" || hello["event"] != "hello" {
@@ -277,6 +287,9 @@ func TestTokenCompare(t *testing.T) {
 
 func TestNullParamsAreNotForwarded(t *testing.T) {
 	h := startRelay(t)
+	h.fake.On("mobile.workspace.list", func(req cmuxtest.Request, reply cmuxtest.ReplyFunc) {
+		reply(true, map[string]any{"echo": req.Method, "params": req.Params}, "", "")
+	})
 	ws := dialOK(t, h)
 	hello := read(t, ws)
 	if !upstreamReady(hello) {
@@ -335,7 +348,14 @@ func TestWebSocketTokenViaQueryParameter(t *testing.T) {
 // upstream, so failures in longer tests can be read off the test log.
 func startRelayWith(t *testing.T, fake *cmuxtest.Fake, token string) *harness {
 	t.Helper()
-	log := slog.New(slog.NewTextHandler(testLogWriter{t}, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	return startRelayLoggingTo(t, fake, token, testLogWriter{t})
+}
+
+// startRelayLoggingTo is startRelayWith with the gateway's log sent to w, for
+// tests that read what was logged.
+func startRelayLoggingTo(t *testing.T, fake *cmuxtest.Fake, token string, w io.Writer) *harness {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	ctx, cancel := context.WithCancel(context.Background())
 	resolver := &cmux.Resolver{Explicit: fake.Endpoint()}
 	hub := NewHub(log, "test", "127.0.0.1:0")
@@ -425,4 +445,75 @@ func TestDemoKeepsUpstreamUp(t *testing.T) {
 	if !h.hub.Upstream(false).RPCConnected {
 		t.Fatal("upstream is not connected at the end")
 	}
+}
+
+// A debug log says enough about a look-back to read its levels off afterwards
+// (rows asked, whether the client asked for a share in the terminal's size,
+// how big and how slow the answer was) without ever carrying what the user
+// types or what the terminal shows.
+func TestDebugLogDescribesReplayWithoutContent(t *testing.T) {
+	var logs captureWriter
+	h := startRelayLoggingTo(t, cmuxtest.NewDemo().Fake, "secret", &logs)
+	ws := dialOK(t, h)
+	readUntil(t, ws, upstreamReady)
+
+	send(t, ws, `{"id":1,"method":"mobile.terminal.replay","params":{"surface_id":"surf-play","anchor":"screen","max_scrollback_rows":500}}`)
+	readUntil(t, ws, withID("1"))
+	send(t, ws, `{"id":2,"method":"mobile.terminal.replay","params":{"surface_id":"surf-play","anchor":"viewport","max_scrollback_rows":0,"client_id":"phone-1","viewport_columns":46,"viewport_rows":37,"text":"hunter2"}}`)
+	readUntil(t, ws, withID("2"))
+	send(t, ws, `{"id":3,"method":"cmux.no.such.method","params":{"secret":"hunter2"}}`)
+	readUntil(t, ws, withID("3"))
+	send(t, ws, `{"id":4,"method":"mobile.terminal.input","params":{"surface_id":"surf-play","text":"hunter2"}}`)
+	readUntil(t, ws, withID("4"))
+
+	lines := logs.lines()
+	want := []string{
+		`msg=request method=mobile.terminal.replay rows=500 client_id=false anchor=screen`,
+		`msg=reply method=mobile.terminal.replay bytes=`,
+		`msg=request method=mobile.terminal.replay rows=0 client_id=true anchor=viewport`,
+		`msg=reply method=cmux.no.such.method`,
+		`code=method_not_found`,
+	}
+	for _, w := range want {
+		if !linesContain(lines, w) {
+			t.Fatalf("debug log has no line containing %q; got:\n%s", w, strings.Join(lines, "\n"))
+		}
+	}
+	for _, line := range lines {
+		if strings.Contains(line, "hunter2") {
+			t.Fatalf("debug log carries what the user typed: %q", line)
+		}
+		if strings.Contains(line, "msg=request method=mobile.terminal.input") && strings.Contains(line, "params") {
+			t.Fatalf("debug log carries another method's parameters: %q", line)
+		}
+	}
+}
+
+// captureWriter keeps every log line whole, one entry per line, so a test can
+// read them back without racing the gateway's goroutines.
+type captureWriter struct {
+	mu    sync.Mutex
+	saved []string
+}
+
+func (w *captureWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.saved = append(w.saved, string(p))
+	return len(p), nil
+}
+
+func (w *captureWriter) lines() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]string(nil), w.saved...)
+}
+
+func linesContain(lines []string, part string) bool {
+	for _, l := range lines {
+		if strings.Contains(l, part) {
+			return true
+		}
+	}
+	return false
 }
