@@ -509,6 +509,15 @@ func (w *captureWriter) lines() []string {
 	return append([]string(nil), w.saved...)
 }
 
+func linesHaveSameLine(lines []string, a, b string) bool {
+	for _, l := range lines {
+		if strings.Contains(l, a) && strings.Contains(l, b) {
+			return true
+		}
+	}
+	return false
+}
+
 func linesContain(lines []string, part string) bool {
 	for _, l := range lines {
 		if strings.Contains(l, part) {
