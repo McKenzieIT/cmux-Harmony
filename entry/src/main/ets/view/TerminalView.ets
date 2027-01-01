@@ -77,8 +77,8 @@ export struct TerminalView {
   @Local cellH: number = 17;
   /**
    * The picture's size: the grid's width by all its rows (history included).
-   * The scroll view has this much room; the canvas over it is the viewport and
-   * draws only the rows in view (see draw), however far back the picture goes.
+   * The canvas is this large and the scroll view scrolls through it; only the
+   * rows in view are ever drawn (see draw), however far back the picture goes.
    */
   @Local canvasW: number = 1;
   @Local canvasH: number = 1;
@@ -443,8 +443,10 @@ export struct TerminalView {
       this.historyEndShown = false;
       this.inHistory = true;
       this.historyAtEnd = false;
+      // Not drawn here: the canvas takes its new size on a later frame and the
+      // view has not moved yet, so the band in view now is not the one to draw.
+      // scrollToOffsetSoon draws once the view is where it should be.
       this.canvasH = this.cellH * this.history.rowCount;
-      this.draw();
       // The screen's first row was at `before` rows from the top of the picture
       // and is now at historyCount: move the view by the difference so it stays put.
       const grown = (this.history.historyCount - before) * this.cellH;
@@ -477,6 +479,12 @@ export struct TerminalView {
         if (Math.abs(at - goal) > 1 && tries > 0) {
           this.scrollToOffsetSoon(target, tries - 1);
         }
+        // Only the rows in view are drawn, and a scroll callback reports the
+        // offset from before its frame moved: once the view has settled, draw
+        // for where it really is, or the band it stops on stays as it was.
+        setTimeout((): void => {
+          this.draw();
+        }, 30);
       } catch (e) {
         // The page is gone; nothing to scroll.
       }
@@ -505,8 +513,9 @@ export struct TerminalView {
    * the rows that arrive with the picture and while it settles are not the user.
    */
   private onHistoryScroll(deltaY: number): void {
-    // The canvas follows the scroll view: what is in view changed.
-    this.draw();
+    // The canvas follows the scroll view: what is in view changed. The offset
+    // read here is the one before this frame moved, so draw for after it.
+    this.draw(deltaY);
     if (Date.now() < this.historySettleUntil) {
       return;
     }
@@ -594,7 +603,7 @@ export struct TerminalView {
     return clusters;
   }
 
-  private draw(): void {
+  private draw(movedBy: number = 0): void {
     const ctx = this.ctx;
     const m = this.model;
     // While looking back, the rows come from the frozen picture (history above
@@ -609,25 +618,21 @@ export struct TerminalView {
     const fgDefault = m.foreground ?? FALLBACK_FG;
     const px = this.fontPx();
 
-    // The canvas is the viewport: it shows the part of the picture the scroll
-    // view has in view, so a picture of thousands of rows costs one screen of
-    // drawing however far back it reaches.
-    let scrollX = 0;
+    // The canvas is the whole picture, but only the rows the scroll view has in
+    // view are drawn: a picture of thousands of rows costs one screen of work
+    // however far back it reaches. The rows outside stay as they were last drawn.
     let scrollY = 0;
     try {
-      const at = this.scroller.currentOffset();
-      scrollX = at.xOffset;
-      scrollY = at.yOffset;
+      // movedBy is this frame's scroll: the callback runs before the offset updates.
+      scrollY = this.scroller.currentOffset().yOffset + movedBy;
     } catch (e) {
       // Not bound to a scroll view yet: nothing is in view.
       return;
     }
     const viewW = this.viewW;
     const viewH = this.viewH;
-    ctx.clearRect(0, 0, viewW, viewH);
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, viewW, viewH);
     if (columns <= 0 || rowCount <= 0 || viewW <= 0 || viewH <= 0) {
+      ctx.clearRect(0, 0, this.canvasW, this.canvasH);
       return;
     }
     ctx.textBaseline = 'middle';
@@ -638,15 +643,16 @@ export struct TerminalView {
     // The rows in view, one more at each edge so a half row never shows a gap.
     const first = Math.max(0, Math.floor(scrollY / ch) - 1);
     const last = Math.min(rowCount, Math.ceil((scrollY + viewH) / ch) + 1);
-    // The grid sits EDGE_PAD in from the view's left edge (the scroll view's padding).
-    const originX = EDGE_PAD - scrollX;
-    const originY = -scrollY;
+    // Only that band is cleared and refilled; the rest of the canvas keeps its pixels.
+    ctx.fillStyle = bg;
+    ctx.clearRect(0, first * ch, this.canvasW, (last - first) * ch);
+    ctx.fillRect(0, first * ch, this.canvasW, (last - first) * ch);
     for (let row = first; row < last; row++) {
       const spans = h === null ? m.spansForRow(row) : h.rowAt(row).spans;
       if (spans.length === 0) {
         continue;
       }
-      const top = originY + row * ch;
+      const top = row * ch;
       const mid = top + ch / 2;
       for (const span of spans) {
         if (span.text.length === 0) {
@@ -660,7 +666,7 @@ export struct TerminalView {
         for (const c of clusters) {
           endCol = Math.max(endCol, c.column + c.width);
         }
-        const x0 = originX + span.column * cw;
+        const x0 = span.column * cw;
         const wSpan = (endCol - span.column) * cw;
 
         const style = h === null ? m.styleFor(span.styleId) : h.styleFor(span.styleId);
@@ -709,7 +715,7 @@ export struct TerminalView {
       const screenAt = h === null ? 0 : h.historyCount;
       ctx.fillStyle = fgDefault;
       ctx.globalAlpha = 0.45;
-      ctx.fillRect(originX + cur.column * cw, originY + (screenAt + cur.row) * ch, cw, ch);
+      ctx.fillRect(cur.column * cw, (screenAt + cur.row) * ch, cw, ch);
       ctx.globalAlpha = 1;
     }
   }
@@ -1667,13 +1673,18 @@ export struct TerminalView {
             }
           } else {
             Scroll(this.scroller) {
-                // Only the picture's extent, for the scroll view to scroll through;
-                // the canvas over it draws the rows in view. Blank takes exactly the
-                // size it is given, but only inside a Row, Column or Flex.
-                Column() {
-                  Blank()
+                // The canvas is the whole picture, as it always was: a canvas is what
+                // a real phone's scroll view lets overflow, so a grid wider than the
+                // view scrolls sideways. Only the rows in view are drawn to it (see
+                // draw), so a picture of thousands of rows costs one screen of work.
+                // Created once its size is known (1x1 is only the placeholder).
+                if (this.canvasW > 1) {
+                  Canvas(this.ctx)
                     .width(this.canvasW)
                     .height(this.canvasH)
+                    .onReady(() => {
+                      this.draw();
+                    })
                 }
               }
               .width('100%')
@@ -1690,6 +1701,12 @@ export struct TerminalView {
               })
               .onDidScroll((_xOffset: number, yOffset: number) => {
                 this.onHistoryScroll(yOffset);
+              })
+              .onScrollStop(() => {
+                // A scroll callback reports the offset from before its frame
+                // moved, so the band drawn for the last frame is one frame
+                // behind: draw once more for where the view has stopped.
+                this.draw();
               })
               .onAreaChange((oldValue: Area, newValue: Area) => {
                 const w = Number(newValue.width);
@@ -1716,7 +1733,7 @@ export struct TerminalView {
                   this.loading = true;
                   this.poller.kick();
                 }
-                // The canvas is the viewport: a view of another size is a canvas to fill again.
+                // The canvas follows the scroll view: what is in view changed.
                 this.draw();
               })
               .gesture(
@@ -1728,18 +1745,6 @@ export struct TerminalView {
                     this.onPinch(event.scale);
                   })
               )
-              if (this.canvasW > 1) {
-                // The viewport, over the scroll view: it draws what is in view (see
-                // draw) and takes no touches, so scrolling and pinching reach the
-                // scroll view beneath.
-                Canvas(this.ctx)
-                  .width('100%')
-                  .height('100%')
-                  .hitTestBehavior(HitTestMode.None)
-                  .onReady(() => {
-                    this.draw();
-                  })
-              }
               if (this.loading) {
                 Column({ space: 8 }) {
                   LoadingProgress().width(28).height(28)
