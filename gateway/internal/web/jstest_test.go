@@ -1,9 +1,11 @@
 package web
 
 import (
+	"context"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // TestJavaScriptLogic runs the browser client's DOM-free unit tests with
@@ -17,9 +19,17 @@ func TestJavaScriptLogic(t *testing.T) {
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no JavaScript test files found: %v", err)
 	}
-	cmd := exec.Command(node, "--test", files[0])
+	// The suite takes a second; a node that hangs (seen once right after a
+	// reboot) must not hold the whole run until the package timeout.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, node, "--test", files[0])
 	cmd.Args = append([]string{node, "--test"}, files...)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("node --test did not finish in two minutes:\n%s", out)
+	}
+	if err != nil {
 		t.Fatalf("node --test failed: %v\n%s", err, out)
 	}
 }
