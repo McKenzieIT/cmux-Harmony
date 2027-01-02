@@ -443,10 +443,12 @@ export struct TerminalView {
       this.historyEndShown = false;
       this.inHistory = true;
       this.historyAtEnd = false;
-      // Not drawn here: the canvas takes its new size on a later frame and the
-      // view has not moved yet, so the band in view now is not the one to draw.
-      // scrollToOffsetSoon draws once the view is where it should be.
       this.canvasH = this.cellH * this.history.rowCount;
+      // No rows yet: the view has not moved to where the screen is in the
+      // larger picture. But the canvas grew, and its new rows hold whatever the
+      // canvas had there: fill them with the background, and let the scroll
+      // callbacks draw the rows once the view is where it should be.
+      this.draw(0, true);
       // The screen's first row was at `before` rows from the top of the picture
       // and is now at historyCount: move the view by the difference so it stays put.
       const grown = (this.history.historyCount - before) * this.cellH;
@@ -603,7 +605,7 @@ export struct TerminalView {
     return clusters;
   }
 
-  private draw(movedBy: number = 0): void {
+  private draw(movedBy: number = 0, resized: boolean = false): void {
     const ctx = this.ctx;
     const m = this.model;
     // While looking back, the rows come from the frozen picture (history above
@@ -617,6 +619,18 @@ export struct TerminalView {
     const bg = m.background ?? FALLBACK_BG;
     const fgDefault = m.foreground ?? FALLBACK_FG;
     const px = this.fontPx();
+
+    // Right after the canvas was given another size, before the view has moved
+    // to where the picture's screen now is: no row is in view yet, so nothing
+    // is drawn but the background over the whole canvas. The rows it gained
+    // hold whatever the canvas had there before; the scroll callbacks draw the
+    // rows once the view is where it should be.
+    if (resized) {
+      ctx.fillStyle = bg;
+      ctx.clearRect(0, 0, this.canvasW, this.canvasH);
+      ctx.fillRect(0, 0, this.canvasW, this.canvasH);
+      return;
+    }
 
     // The canvas is the whole picture, but only the rows the scroll view has in
     // view are drawn: a picture of thousands of rows costs one screen of work
